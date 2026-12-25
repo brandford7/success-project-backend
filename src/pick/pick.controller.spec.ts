@@ -1,20 +1,30 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { PickController } from './pick.controller';
-import { PickService } from './pick.service';
+import 'reflect-metadata';
+import { PicksController } from './pick.controller';
+import { ROLES_KEY } from '../common/decorators/roles.decorator';
+import { IS_PUBLIC_KEY } from '../common/decorators/public.decorator';
 
-describe('PickController', () => {
-  let controller: PickController;
+describe('PicksController authorization', () => {
+  const proto: any = PicksController.prototype;
 
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      controllers: [PickController],
-      providers: [PickService],
-    }).compile();
-
-    controller = module.get<PickController>(PickController);
+  it('requires the admin role for the mutating routes (they used to be open to anyone)', () => {
+    expect(Reflect.getMetadata(ROLES_KEY, proto.seedPicks)).toEqual(['admin']);
+    expect(Reflect.getMetadata(ROLES_KEY, proto.incrementUsage)).toEqual([
+      'admin',
+    ]);
+    expect(Reflect.getMetadata(IS_PUBLIC_KEY, proto.seedPicks)).toBeUndefined();
+    expect(
+      Reflect.getMetadata(IS_PUBLIC_KEY, proto.incrementUsage),
+    ).toBeUndefined();
   });
 
-  it('should be defined', () => {
-    expect(controller).toBeDefined();
+  it('keeps the read-only listings public', () => {
+    expect(Reflect.getMetadata(IS_PUBLIC_KEY, proto.getAllPicks)).toBe(true);
+    expect(Reflect.getMetadata(IS_PUBLIC_KEY, proto.getPopular)).toBe(true);
+  });
+
+  it('delegates popular picks with the validated limit', async () => {
+    const service: any = { getPopularPicks: jest.fn().mockResolvedValue([]) };
+    await new PicksController(service).getPopular({ limit: 7 });
+    expect(service.getPopularPicks).toHaveBeenCalledWith(7);
   });
 });

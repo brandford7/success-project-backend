@@ -8,6 +8,7 @@ import {
   JoinColumn,
   Index,
 } from 'typeorm';
+import { ApiHideProperty } from '@nestjs/swagger';
 import { User } from '../../users/entities/user.entity';
 
 export enum TipStatus {
@@ -21,13 +22,20 @@ export enum TipStatus {
 @Index(['status'])
 @Index(['kickoffTime'])
 @Index(['isVip'])
+// Hot feed path: filter by access tier + status, ordered by kickoff.
+@Index('idx_tips_vip_status_kickoff', ['isVip', 'status', 'kickoffTime'])
+@Index('idx_tips_created_by', ['createdBy'])
 export class Tip {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
 
+  // Trigram GIN index (migration TipsMatchSearch) for the team/match search.
+  @Index('idx_tips_match_trgm', { synchronize: false })
   @Column({ type: 'varchar', length: 200 })
   match!: string;
 
+  // Trigram GIN index (migration PerformanceIndexes) for the ILIKE league filter.
+  @Index('idx_tips_league_trgm', { synchronize: false })
   @Column({ type: 'varchar', length: 100 })
   league!: string;
 
@@ -44,7 +52,7 @@ export class Tip {
   @Column({ type: 'text', nullable: true })
   reasoning!: string | null;
 
-  @Column({ type: 'timestamp' })
+  @Column({ type: 'timestamptz' })
   kickoffTime!: Date;
 
   @Column({
@@ -57,17 +65,55 @@ export class Tip {
   @Column({ type: 'text', nullable: true })
   resultNotes!: string | null;
 
+  /**
+   * Final scoreline, set by the admin alongside `status` when resulting a
+   * tip. Nullable because older/void tips may never have one. Feeds the
+   * gamification module's exact-scoreline prediction bonus — see
+   * `src/gamification/entities/prediction.entity.ts`.
+   */
+  @Column({ type: 'smallint', nullable: true })
+  homeScore!: number | null;
+
+  @Column({ type: 'smallint', nullable: true })
+  awayScore!: number | null;
+
   @Column({ type: 'boolean', default: false })
   isVip!: boolean;
 
-  @ManyToOne(() => User, { eager: true })
+  /**
+   * Scheduled publishing: while in the future the tip is invisible to every
+   * non-admin read (lists, facets, record, statistics, detail, predictions).
+   * NULL = published immediately.
+   */
+  @Index('idx_tips_publish_at', { synchronize: false })
+  @Column({ type: 'timestamptz', nullable: true })
+  publishAt!: Date | null;
+
+  // Not eager: eager loading joined the full user row (email, phone) onto every
+  // tip read, including the public feed. Joined explicitly, id-only, where needed.
+  /**
+   * Plain id of the creator (same DB column as the relation below). Lets list
+   * queries read the creator id WITHOUT a join, which also lets LIMIT/OFFSET run
+   * directly instead of TypeORM's two-step "distinct ids" pagination.
+   */
+  @ApiHideProperty()
+  @Column({
+    type: 'uuid',
+    name: 'created_by',
+    nullable: true,
+    insert: false,
+    update: false,
+  })
+  createdById!: string | null;
+
+  @ManyToOne(() => User, { eager: false })
   @JoinColumn({ name: 'created_by' })
   createdBy!: User;
 
-  @CreateDateColumn()
+  @CreateDateColumn({ type: 'timestamptz' })
   createdAt!: Date;
 
-  @UpdateDateColumn()
+  @UpdateDateColumn({ type: 'timestamptz' })
   updatedAt!: Date;
 
   // Helper methods

@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { AppConfigService } from '../config/app-config.service';
 import { UsersService } from './users.service';
 import * as bcrypt from 'bcrypt';
 import { RolesService } from '../role/role.service';
@@ -11,14 +11,11 @@ export class AdminSeedService implements OnModuleInit {
   constructor(
     private readonly usersService: UsersService,
     private readonly rolesService: RolesService,
-    private readonly configService: ConfigService,
+    private readonly config: AppConfigService,
   ) {}
 
   async onModuleInit(): Promise<void> {
-    // Only seed in development or if explicitly enabled
-    const shouldSeed = this.configService.get('SEED_ADMIN', 'false') === 'true';
-
-    if (shouldSeed) {
+    if (this.config.seedAdmin) {
       await this.seedAdmin();
     }
   }
@@ -26,9 +23,8 @@ export class AdminSeedService implements OnModuleInit {
   async seedAdmin(): Promise<void> {
     this.logger.log('Checking for admin user...');
 
-    const adminEmail = this.configService.getOrThrow<string>('ADMIN_EMAIL');
-    const adminPassword =
-      this.configService.getOrThrow<string>('ADMIN_PASSWORD');
+    const adminEmail = this.config.adminEmail!.toLowerCase().trim();
+    const adminPassword = this.config.adminPassword!;
 
     try {
       // Check if admin already exists
@@ -52,19 +48,23 @@ export class AdminSeedService implements OnModuleInit {
       }
 
       // Hash password
-      const hashedPassword = await bcrypt.hash(adminPassword, 10);
+      const hashedPassword = await bcrypt.hash(
+        adminPassword,
+        this.config.bcryptRounds,
+      );
 
       // Create admin user
-      await this.usersService.create({
+      // `create` deliberately refuses privileged roles; elevate explicitly.
+      const created = await this.usersService.create({
         email: adminEmail,
         phoneNumber: null,
         password: hashedPassword,
-        roleNames: ['user', 'admin'],
+        roleNames: ['user'],
       });
+      await this.usersService.addRoleToUser(created.id, 'admin');
 
       this.logger.log('Admin user created successfully!');
-      this.logger.log(`Email: ${adminEmail}`);
-      this.logger.log(`Password: ${adminPassword}`);
+      this.logger.log(`Admin email: ${adminEmail}`);
       this.logger.log(' Please change the password after first login!');
     } catch (error: unknown) {
       // ✅ Proper error handling

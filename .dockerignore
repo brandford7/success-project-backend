@@ -1,0 +1,21 @@
+# Never send secrets or local artefacts into the build context.
+.env
+.env.*
+!.env.example
+node_modules
+dist
+coverage
+.nyc_output
+test
+**/*.spec.ts
+*.log
+.git
+.gitignore
+.do
+Dockerfile
+.dockerignore
+*.md
+scripts
+.eslintrc.js
+eslint.config.mjs
+.prettierrc

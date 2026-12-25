@@ -3,6 +3,9 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, ILike } from 'typeorm';
 import { League } from './entities/league.entity';
 
+/** Escape LIKE wildcards so user input is matched literally. */
+const escapeLike = (v: string) => v.replace(/[\\%_]/g, '\\$&');
+
 @Injectable()
 export class LeaguesService {
   constructor(
@@ -18,14 +21,17 @@ export class LeaguesService {
 
   async findByCountry(country: string): Promise<League[]> {
     return this.leagueRepository.find({
-      where: { country: ILike(`%${country}%`) },
+      where: { country: ILike(`%${escapeLike(country)}%`) },
       order: { usageCount: 'DESC', name: 'ASC' },
     });
   }
 
   async searchLeagues(query: string): Promise<League[]> {
     return this.leagueRepository.find({
-      where: [{ name: ILike(`%${query}%`) }, { country: ILike(`%${query}%`) }],
+      where: [
+        { name: ILike(`%${escapeLike(query)}%`) },
+        { country: ILike(`%${escapeLike(query)}%`) },
+      ],
       order: { usageCount: 'DESC', name: 'ASC' },
       take: 20,
     });
@@ -39,22 +45,11 @@ export class LeaguesService {
   }
 
   async incrementUsage(leagueName: string, country: string): Promise<void> {
-    let league = await this.leagueRepository.findOne({
-      where: { name: leagueName, country },
-    });
-
-    if (league) {
-      league.usageCount += 1;
-      await this.leagueRepository.save(league);
-    } else {
-      // Create new league entry
-      league = this.leagueRepository.create({
-        name: leagueName,
-        country,
-        usageCount: 1,
-      });
-      await this.leagueRepository.save(league);
-    }
+    await this.leagueRepository.query(
+      `INSERT INTO leagues (name, country, "usageCount") VALUES ($1, $2, 1)
+       ON CONFLICT (country, name) DO UPDATE SET "usageCount" = leagues."usageCount" + 1`,
+      [leagueName, country],
+    );
   }
 
   async seedCommonLeagues(): Promise<void> {
@@ -413,15 +408,11 @@ export class LeaguesService {
       { name: 'New Zealand Football Championship', country: 'New Zealand' },
     ];
 
-    for (const leagueData of commonLeagues) {
-      const exists = await this.leagueRepository.findOne({
-        where: { name: leagueData.name, country: leagueData.country },
-      });
-
-      if (!exists) {
-        const league = this.leagueRepository.create(leagueData);
-        await this.leagueRepository.save(league);
-      }
-    }
+    await this.leagueRepository
+      .createQueryBuilder()
+      .insert()
+      .values(commonLeagues)
+      .orIgnore()
+      .execute();
   }
 }

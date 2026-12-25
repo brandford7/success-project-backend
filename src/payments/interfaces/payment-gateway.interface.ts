@@ -1,31 +1,53 @@
-import { VipDuration } from '../../users/dto/grant-vip.dto';
+import { Plan } from '../../subscriptions/entities/plan.entity';
+import { VerifiedPaymentFacts } from '../../subscriptions/subscriptions.service';
 
 export interface PaymentInitializeRequest {
   userId: string;
-  duration: VipDuration;
+  /** The plan fixes the price — gateways never receive or trust a client amount. */
+  plan: Plan;
+  /** Pre-generated reference, already recorded as a PENDING ledger row. */
+  reference: string;
   email?: string;
   phoneNumber?: string;
-  currency?: string;
 }
 
 export interface PaymentInitializeResponse {
   authorizationUrl: string;
   reference: string;
   gateway: string;
+  /**
+   * What this gateway will actually charge, in its own settlement currency
+   * and minor units — fixed at this moment (e.g. after an FX conversion) so
+   * verification later compares against *this* figure rather than a
+   * recomputed one that could drift with exchange rates between checkout
+   * and settlement.
+   */
+  expectedAmountMinor: number;
+  expectedCurrency: string;
 }
 
-export interface PaymentVerifyResponse {
+export interface PaymentVerifyResult {
   verified: boolean;
   message: string;
-  amount?: number;
-  duration?: number;
-  reference?: string;
+  facts?: VerifiedPaymentFacts;
 }
 
 export interface IPaymentGateway {
   initialize(
     request: PaymentInitializeRequest,
   ): Promise<PaymentInitializeResponse>;
-  verify(userId: string, reference: string): Promise<PaymentVerifyResponse>;
-  handleWebhook(payload: any, signature?: string): Promise<void>;
+
+  /** Calls the gateway's own verify API for `reference` and reports the facts. Never grants access itself. */
+  verify(reference: string): Promise<PaymentVerifyResult>;
+
+  /**
+   * Validates the webhook signature against the exact raw bytes received and,
+   * if valid, returns the verified facts for the activation path to act on.
+   * Returns `null` for events that are not a successful charge (e.g.
+   * `charge.failed`) — nothing to activate.
+   */
+  handleWebhook(
+    rawBody: Buffer,
+    signature: string | undefined,
+  ): Promise<VerifiedPaymentFacts | null>;
 }

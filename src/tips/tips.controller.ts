@@ -12,10 +12,12 @@ import {
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
+import { ApiTags } from '@nestjs/swagger';
 import { TipsService } from './tips.service';
 import { CreateTipDto } from './dto/create-tip.dto';
 import { UpdateTipDto } from './dto/update-tip.dto';
 import { QueryTipsDto } from './dto/query-tips.dto';
+import { QueryRecordDto } from './dto/query-record.dto';
 
 import { User } from '../users/entities/user.entity';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
@@ -26,7 +28,21 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { VipGuard } from '../common/guards/vip.guard';
 import { Public } from '../common/decorators/public.decorator';
 import { UpdateTipStatusDto } from './dto/update-tip-status.dto';
+import {
+  ApiCreatedResponse,
+  ApiNoContentResponse,
+  ApiOkResponse,
+  ApiOperation,
+} from '@nestjs/swagger';
+import {
+  PaginatedTipsDto,
+  TipFacetsDto,
+  TipRecordDto,
+  TipStatisticsDto,
+  Tip,
+} from '../common/dto/response-schemas.dto';
 
+@ApiTags('tips')
 @Controller('tips')
 @UseGuards(JwtAuthGuard, RolesGuard)
 export class TipsController {
@@ -35,36 +51,68 @@ export class TipsController {
   @Post()
   @Roles('admin')
   @HttpCode(HttpStatus.CREATED)
+  @ApiCreatedResponse({ type: Tip })
   async create(@CurrentUser() user: User, @Body() createTipDto: CreateTipDto) {
     return this.tipsService.create(createTipDto, user);
   }
 
   @Get()
   @Public()
+  @ApiOkResponse({ type: PaginatedTipsDto })
   async findAll(@Query() query: QueryTipsDto, @CurrentUser() user?: User) {
     return this.tipsService.findAll(query, user);
   }
 
   @Get('vip')
   @UseGuards(VipGuard)
+  @ApiOkResponse({ type: PaginatedTipsDto })
   async getVipTips(@CurrentUser() user: User, @Query() query: QueryTipsDto) {
     return this.tipsService.getVipTips(user, query);
   }
 
+  @Get('facets')
+  @Public()
+  @ApiOperation({
+    summary:
+      'Filter-UI counts: leagues with tip counts and per-day counts (today-7..today+7, UTC). Counts only; non-VIP callers count free tips only.',
+  })
+  @ApiOkResponse({ type: TipFacetsDto })
+  async facets(@Query() query: QueryTipsDto, @CurrentUser() user?: User) {
+    return this.tipsService.getFacets(query, user);
+  }
+
+  @Get('record')
+  @Public()
+  @ApiOperation({
+    summary:
+      'Track record in one call: settled counts + most recent settled tips (free by default; access=all for VIP/admin)',
+  })
+  @ApiOkResponse({ type: TipRecordDto })
+  async record(@Query() q: QueryRecordDto, @CurrentUser() user?: User) {
+    return this.tipsService.getRecord(q.access, q.limit, user);
+  }
+
   @Get('statistics')
   @Public()
-  async getStatistics(): Promise<any> {
+  @ApiOkResponse({ type: TipStatisticsDto })
+  async getStatistics() {
     return this.tipsService.getStatistics();
   }
 
   @Get(':id')
   @Public()
-  async findOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.tipsService.findById(id);
+  @ApiOkResponse({ type: Tip })
+  async findOne(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user?: User,
+  ) {
+    // Premium tips are only returned to entitled callers (checked in service).
+    return this.tipsService.findById(id, user);
   }
 
   @Patch(':id')
   @Roles('admin')
+  @ApiOkResponse({ type: Tip })
   async update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() updateTipDto: UpdateTipDto,
@@ -75,8 +123,9 @@ export class TipsController {
 
   @Patch(':id/status')
   @Roles('admin') // only admins can result a tip
+  @ApiOkResponse({ type: Tip })
   async updateStatus(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() updateDto: UpdateTipStatusDto,
   ) {
     return this.tipsService.updateStatus(id, updateDto);
@@ -85,6 +134,7 @@ export class TipsController {
   @Delete(':id')
   @Roles('admin')
   @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiNoContentResponse()
   async delete(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: User,

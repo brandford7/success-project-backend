@@ -1,4 +1,6 @@
 import { Transform, Type } from 'class-transformer';
+import { trim } from '../../common/transformers';
+import { IsMatchString } from './is-match.validator';
 import {
   IsString,
   IsNotEmpty,
@@ -17,36 +19,43 @@ export class UpdateTipDto {
   @IsString()
   @IsNotEmpty()
   @IsOptional()
+  @MaxLength(200)
+  @IsMatchString()
   match?: string;
 
   @IsString()
   @IsNotEmpty()
   @IsOptional()
+  @MaxLength(100)
   league?: string;
 
   @IsString()
   @IsOptional()
+  @MaxLength(100)
   country?: string;
 
   @IsString()
   @IsNotEmpty()
   @IsOptional()
+  @MaxLength(200)
   pick?: string;
 
   @IsString()
   @IsNotEmpty()
   @IsOptional()
+  @MaxLength(50)
   category?: string;
 
   @Type(() => Number)
   @IsNumber()
   @Min(1.01)
-  @Max(1000)
+  @Max(100)
   @IsOptional()
   odds?: number;
 
   @IsString()
   @IsOptional()
+  @MaxLength(1000)
   reasoning?: string;
 
   @IsDateString()
@@ -60,10 +69,10 @@ export class UpdateTipDto {
   @IsOptional()
   @IsString()
   @MaxLength(500, { message: 'Result notes must not exceed 500 characters' })
-  @Transform(({ value }) => value?.trim())
+  @Transform(trim)
   resultNotes?: string;
 
   @IsOptional()
   @IsEnum(TipStatus)
-  status?: TipStatus; // <--- Added this
+  status?: TipStatus;
 }

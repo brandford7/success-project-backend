@@ -1,18 +1,193 @@
-import { Test, TestingModule } from '@nestjs/testing';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { TipsService } from './tips.service';
+import { TipStatus } from './entities/tip.entity';
+import { User } from '../users/entities/user.entity';
 
-describe('TipsService', () => {
-  let service: TipsService;
+function user(opts: { admin?: boolean; vip?: boolean }): User {
+  const u = new User();
+  u.id = 'u1';
+  u.roles = (opts.admin ? [{ name: 'admin' }] : [{ name: 'user' }]) as any;
+  u.isVip = !!opts.vip;
+  u.vipExpiresAt = opts.vip ? new Date(Date.now() + 86_400_000) : null;
+  return u;
+}
 
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [TipsService],
-    }).compile();
+function build() {
+  const qb: any = {
+    select: jest.fn().mockReturnThis(),
+    leftJoin: jest.fn().mockReturnThis(),
+    addSelect: jest.fn().mockReturnThis(),
+    where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    orderBy: jest.fn().mockReturnThis(),
+    addOrderBy: jest.fn().mockReturnThis(),
+    skip: jest.fn().mockReturnThis(),
+    take: jest.fn().mockReturnThis(),
+    limit: jest.fn().mockReturnThis(),
+    offset: jest.fn().mockReturnThis(),
+    clone: jest.fn().mockReturnThis(),
+    getCount: jest.fn().mockResolvedValue(0),
+    getMany: jest.fn().mockResolvedValue([]),
+    getManyAndCount: jest.fn().mockResolvedValue([[], 0]),
+    getOne: jest.fn(),
+  };
+  const repo: any = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
+  const store = new Map<string, unknown>();
+  const cache: any = {
+    get: jest.fn((k: string) => Promise.resolve(store.get(k))),
+    set: jest.fn((k: string, v: unknown) => {
+      store.set(k, v);
+      return Promise.resolve();
+    }),
+  };
+  const gamification: any = { settleTip: jest.fn().mockResolvedValue({}) };
+  const service = new TipsService(repo, {} as any, gamification, cache);
+  return { service, qb, repo, cache, gamification };
+}
 
-    service = module.get<TipsService>(TipsService);
+const vipFilter = (qb: any) =>
+  qb.andWhere.mock.calls.filter((c: unknown[]) =>
+    String(c[0]).includes('tip.isVip'),
+  );
+
+describe('TipsService access control', () => {
+  describe('findAll', () => {
+    it('anonymous users can NOT list VIP tips via ?isVip=true', async () => {
+      const { service, qb } = build();
+      await service.findAll({ isVip: true, page: 1, limit: 20 }, undefined);
+      const calls = vipFilter(qb);
+      expect(calls).toHaveLength(1);
+      expect(calls[0][1]).toEqual({ vip: false });
+    });
+
+    it('free users can NOT list VIP tips via ?isVip=true', async () => {
+      const { service, qb } = build();
+      await service.findAll({ isVip: true }, user({}));
+      expect(vipFilter(qb)[0][1]).toEqual({ vip: false });
+    });
+
+    it('VIP users may request the premium tier', async () => {
+      const { service, qb } = build();
+      await service.findAll({ isVip: true }, user({ vip: true }));
+      expect(vipFilter(qb)[0][1]).toEqual({ vip: true });
+    });
+
+    it('admins may request the premium tier', async () => {
+      const { service, qb } = build();
+      await service.findAll({ isVip: true }, user({ admin: true }));
+      expect(vipFilter(qb)[0][1]).toEqual({ vip: true });
+    });
+
+    it('with no filter, non-entitled users only ever get free tips', async () => {
+      const { service, qb } = build();
+      await service.findAll({}, undefined);
+      const calls = vipFilter(qb);
+      expect(calls).toHaveLength(1);
+      expect(calls[0][1]).toEqual({ vip: false });
+    });
+
+    it('does not mix cached premium results into the free tier cache key', async () => {
+      const { service, cache } = build();
+      await service.findAll({}, undefined);
+      await service.findAll({ isVip: true }, user({ vip: true }));
+      const keys = cache.set.mock.calls
+        .map((c: unknown[]) => String(c[0]))
+        .filter((k: string) => k.startsWith('tips:feed'));
+      expect(new Set(keys).size).toBe(keys.length);
+      expect(keys.some((k: string) => k.includes(':f:'))).toBe(true);
+      expect(keys.some((k: string) => k.includes(':v:'))).toBe(true);
+    });
   });
 
-  it('should be defined', () => {
-    expect(service).toBeDefined();
+  describe('findById', () => {
+    it('hides premium tip details from anonymous callers', async () => {
+      const { service, qb } = build();
+      qb.getOne.mockResolvedValue({ id: 't', isVip: true });
+      await expect(service.findById('t', undefined)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    });
+
+    it('hides premium tip details from non-VIP users', async () => {
+      const { service, qb } = build();
+      qb.getOne.mockResolvedValue({ id: 't', isVip: true });
+      await expect(service.findById('t', user({}))).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    });
+
+    it('returns premium tips to VIPs, exposing only the creator id', async () => {
+      const { service, qb } = build();
+      qb.getOne.mockResolvedValue({
+        id: 't',
+        isVip: true,
+        createdById: 'admin-1',
+      });
+      const tip = await service.findById('t', user({ vip: true }));
+      expect(tip.createdBy).toEqual({ id: 'admin-1' });
+      expect((tip as any).createdById).toBeUndefined();
+    });
+
+    it('returns free tips to anyone', async () => {
+      const { service, qb } = build();
+      qb.getOne.mockResolvedValue({ id: 't', isVip: false });
+      await expect(service.findById('t', undefined)).resolves.toBeDefined();
+    });
+
+    it('404s for a missing tip', async () => {
+      const { service, qb } = build();
+      qb.getOne.mockResolvedValue(null);
+      await expect(service.findById('t', undefined)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+  });
+
+  describe('getVipTips', () => {
+    it('rejects non-entitled callers', async () => {
+      const { service } = build();
+      await expect(service.getVipTips(user({}), {})).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    });
+  });
+
+  describe('updateStatus', () => {
+    it('triggers prediction settlement when a tip is resulted, and invalidates the feed cache', async () => {
+      const { service, repo, cache, gamification } = build();
+      repo.findOne = jest
+        .fn()
+        .mockResolvedValue({ id: 't', status: TipStatus.PENDING });
+      repo.save = jest.fn((t) => Promise.resolve(t));
+      await service.updateStatus('t', {
+        status: TipStatus.WON,
+        homeScore: 2,
+        awayScore: 1,
+      });
+      expect(gamification.settleTip).toHaveBeenCalledWith('t');
+      expect(cache.set).toHaveBeenCalledWith('tips:version', 1, 0);
+    });
+
+    it('does not fail the admin action if settlement throws (the sweep retries)', async () => {
+      const { service, repo, gamification } = build();
+      repo.findOne = jest
+        .fn()
+        .mockResolvedValue({ id: 't', status: TipStatus.PENDING });
+      repo.save = jest.fn((t) => Promise.resolve(t));
+      gamification.settleTip.mockRejectedValue(new Error('db down'));
+      await expect(
+        service.updateStatus('t', { status: TipStatus.LOST }),
+      ).resolves.toBeDefined();
+    });
+
+    it('does not settle when set back to pending', async () => {
+      const { service, repo, gamification } = build();
+      repo.findOne = jest
+        .fn()
+        .mockResolvedValue({ id: 't', status: TipStatus.WON });
+      repo.save = jest.fn((t) => Promise.resolve(t));
+      await service.updateStatus('t', { status: TipStatus.PENDING });
+      expect(gamification.settleTip).not.toHaveBeenCalled();
+    });
   });
 });

@@ -9,35 +9,39 @@ import {
   Max,
   MaxLength,
 } from 'class-validator';
-import { Type, Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import { trim, toBoolean } from '../../common/transformers';
+import { IsMatchString } from './is-match.validator';
 
 export class CreateTipDto {
   @IsString()
   @IsNotEmpty({ message: 'Match name is required' })
   @MaxLength(200, { message: 'Match name must not exceed 200 characters' })
-  @Transform(({ value }) => value.trim())
+  @IsMatchString()
+  @Transform(trim)
   match!: string;
 
   @IsString()
   @IsNotEmpty({ message: 'League is required' })
   @MaxLength(100, { message: 'League name must not exceed 100 characters' })
-  @Transform(({ value }) => value.trim())
+  @Transform(trim)
   league!: string;
 
   @IsString()
   @IsOptional() // Add country field (optional)
+  @MaxLength(100)
   country?: string;
 
   @IsString()
   @IsNotEmpty({ message: 'Pick/prediction is required' })
   @MaxLength(200, { message: 'Pick must not exceed 200 characters' })
-  @Transform(({ value }) => value.trim())
+  @Transform(trim)
   pick!: string;
 
   @IsString()
   @IsNotEmpty({ message: 'Category is required' })
   @MaxLength(200, { message: 'Category must not exceed 200 characters' })
-  @Transform(({ value }) => value.trim())
+  @Transform(trim)
   category!: string;
 
   @IsNumber(
@@ -52,14 +56,16 @@ export class CreateTipDto {
   @IsOptional()
   @IsString()
   @MaxLength(1000, { message: 'Reasoning must not exceed 1000 characters' })
-  @Transform(({ value }) => value?.trim())
+  @Transform(trim)
   reasoning?: string;
 
   @IsDateString({}, { message: 'Kickoff time must be a valid ISO 8601 date' })
   kickoffTime!: string;
 
   @IsOptional()
+  // NOT `@Type(() => Boolean)`: Boolean('false') === true, so a client
+  // sending isVip:"false" would have created a premium tip.
+  @Transform(toBoolean)
   @IsBoolean()
-  @Type(() => Boolean)
   isVip?: boolean = false;
 }

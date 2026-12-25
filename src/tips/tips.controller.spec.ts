@@ -1,20 +1,32 @@
-import { Test, TestingModule } from '@nestjs/testing';
+import 'reflect-metadata';
 import { TipsController } from './tips.controller';
-import { TipsService } from './tips.service';
+import { ROLES_KEY } from '../common/decorators/roles.decorator';
+import { IS_PUBLIC_KEY } from '../common/decorators/public.decorator';
 
-describe('TipsController', () => {
-  let controller: TipsController;
+describe('TipsController authorization posture', () => {
+  const proto: any = TipsController.prototype;
 
-  beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      controllers: [TipsController],
-      providers: [TipsService],
-    }).compile();
+  it.each(['create', 'update', 'updateStatus', 'delete'])(
+    '%s is admin-only and not public',
+    (handler) => {
+      expect(Reflect.getMetadata(ROLES_KEY, proto[handler])).toEqual(['admin']);
+      expect(
+        Reflect.getMetadata(IS_PUBLIC_KEY, proto[handler]),
+      ).toBeUndefined();
+    },
+  );
 
-    controller = module.get<TipsController>(TipsController);
-  });
+  it.each(['findAll', 'findOne', 'getStatistics'])(
+    '%s is public (entitlement is enforced inside the service)',
+    (handler) => {
+      expect(Reflect.getMetadata(IS_PUBLIC_KEY, proto[handler])).toBe(true);
+    },
+  );
 
-  it('should be defined', () => {
-    expect(controller).toBeDefined();
+  it('passes the caller through to findOne so premium tips can be gated', async () => {
+    const service: any = { findById: jest.fn().mockResolvedValue({}) };
+    const caller = { id: 'u1' } as any;
+    await new TipsController(service).findOne('abc', caller);
+    expect(service.findById).toHaveBeenCalledWith('abc', caller);
   });
 });

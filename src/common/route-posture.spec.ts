@@ -1,0 +1,137 @@
+import 'reflect-metadata';
+import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
+import { RequestMethod, Type } from '@nestjs/common';
+import { IS_PUBLIC_KEY } from './decorators/public.decorator';
+import { ROLES_KEY } from './decorators/roles.decorator';
+import { AuthController } from '../auth/auth.controller';
+import { UsersController } from '../users/users.controller';
+import { TipsController } from '../tips/tips.controller';
+import { PicksController } from '../pick/pick.controller';
+import { LeaguesController } from '../league/league.controller';
+import { PaymentsController } from '../payments/payments.controller';
+import { SubscriptionsController } from '../subscriptions/subscriptions.controller';
+import { GamificationController } from '../gamification/gamification.controller';
+import { NotificationsController } from '../notifications/notifications.controller';
+import { HealthController } from '../health/health.controller';
+
+/**
+ * Route-posture regression test.
+ *
+ * Authentication is enforced by a GLOBAL guard, so the dangerous direction is
+ * a route accidentally marked @Public(). This test enumerates every handler of
+ * every controller and fails if a state-changing route is public without being
+ * on an explicit, reviewed allowlist.
+ */
+const controllers: Type<unknown>[] = [
+  AuthController,
+  UsersController,
+  TipsController,
+  PicksController,
+  LeaguesController,
+  PaymentsController,
+  SubscriptionsController,
+  GamificationController,
+  NotificationsController,
+  HealthController,
+];
+
+/** Public, state-changing routes that are public BY DESIGN. */
+const PUBLIC_MUTATIONS_ALLOWLIST = new Set([
+  'AuthController.register', // sign-up
+  'AuthController.login',
+  'AuthController.refresh' /* handler name below */,
+  'AuthController.refreshTokens',
+  'AuthController.forgotPassword',
+  'AuthController.resetPassword',
+  'AuthController.verifyEmail',
+  'PaymentsController.handleWebhook', // signature-verified inside the gateway
+]);
+
+interface Route {
+  id: string;
+  method: RequestMethod;
+  path: string;
+  isPublic: boolean;
+  roles?: string[];
+}
+
+function routesOf(ctrl: Type<unknown>): Route[] {
+  const proto = ctrl.prototype as Record<string, unknown>;
+  return Object.getOwnPropertyNames(proto)
+    .filter((name) => name !== 'constructor')
+    .map((name) => ({ name, fn: proto[name] as (...a: unknown[]) => unknown }))
+    .filter(
+      ({ fn }) =>
+        typeof fn === 'function' && Reflect.hasMetadata(METHOD_METADATA, fn),
+    )
+    .map(({ name, fn }) => ({
+      id: `${ctrl.name}.${name}`,
+      method: Reflect.getMetadata(METHOD_METADATA, fn) as RequestMethod,
+      path: String(Reflect.getMetadata(PATH_METADATA, fn)),
+      isPublic: Reflect.getMetadata(IS_PUBLIC_KEY, fn) === true,
+      roles: Reflect.getMetadata(ROLES_KEY, fn) as string[] | undefined,
+    }));
+}
+
+const all = controllers.flatMap(routesOf);
+
+describe('route posture', () => {
+  it('discovers a meaningful number of routes', () => {
+    expect(all.length).toBeGreaterThan(40);
+  });
+
+  it('no state-changing route is public unless explicitly allowlisted', () => {
+    const offenders = all
+      .filter((r) => r.method !== RequestMethod.GET && r.isPublic)
+      .filter((r) => !PUBLIC_MUTATIONS_ALLOWLIST.has(r.id))
+      .map((r) => r.id);
+    expect(offenders).toEqual([]);
+  });
+
+  it('every admin-looking route is role-protected', () => {
+    const adminish = all.filter((r) =>
+      /admin|grant|revoke|audit|vip\/stats|check-expired|seed|usage/i.test(
+        `${r.id} ${r.path}`,
+      ),
+    );
+    const unprotected = adminish
+      .filter((r) => !r.isPublic)
+      .filter((r) => !(r.roles ?? []).includes('admin'))
+      // user-facing look-alikes that are legitimately for the signed-in user
+      .filter((r) => !/Gamification|check-?in|streak/i.test(r.id))
+      // user-scoped session revocation (ownership is enforced in AuthService)
+      .filter((r) => r.id !== 'AuthController.revokeSession')
+      .map((r) => r.id);
+    expect(unprotected).toEqual([]);
+  });
+
+  it('public GET routes are an explicit, reviewed list (read-only catalogue/feeds/probes)', () => {
+    const publicGets = all
+      .filter((r) => r.method === RequestMethod.GET && r.isPublic)
+      .map((r) => r.id)
+      .sort();
+    expect(publicGets).toEqual(
+      [
+        'GamificationController.board',
+        'GamificationController.catalogue',
+        'HealthController.check',
+        'HealthController.liveness',
+        'HealthController.readiness',
+        'LeaguesController.byCountry',
+        'LeaguesController.findAll',
+        'LeaguesController.popular',
+        'LeaguesController.search',
+        'NotificationsController.config',
+        'PaymentsController.getPaymentConfig',
+        'PicksController.getAllPicks',
+        'PicksController.getPopular',
+        'SubscriptionsController.listPlans',
+        'TipsController.facets',
+        'TipsController.findAll',
+        'TipsController.findOne',
+        'TipsController.getStatistics',
+        'TipsController.record',
+      ].sort(),
+    );
+  });
+});
