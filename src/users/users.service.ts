@@ -22,6 +22,7 @@ import { Role } from '../role/entities/role.entity';
 import { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import { UpdateUserRolesDto } from './dto/update-user-roles.dto';
 import { CreateUserDto } from './dto/create-user.dto';
+import { normalizePhone, phoneLookupCandidates } from '../common/phone';
 
 /**
  * Roles that can never be granted through a user-controlled path (self
@@ -49,9 +50,16 @@ export class UsersService {
     });
   }
 
+  /**
+   * Looks a number up in its canonical E.164 form (how new accounts store it)
+   * and, when different, as typed (older rows stored the raw input), so a
+   * number cannot be registered twice in two spellings.
+   */
   async findByPhone(phoneNumber: string): Promise<User | null> {
+    const candidates = phoneLookupCandidates(phoneNumber);
+    if (!candidates.length) return null;
     return this.userRepository.findOne({
-      where: { phoneNumber },
+      where: candidates.map((p) => ({ phoneNumber: p })),
       relations: ['roles'],
     });
   }
@@ -137,7 +145,11 @@ export class UsersService {
 
     const user = this.userRepository.create({
       email,
-      phoneNumber,
+      // canonical E.164 when it parses (the DTOs already normalise; this
+      // covers internal callers), so uniqueness holds across spellings
+      phoneNumber: phoneNumber
+        ? (normalizePhone(phoneNumber) ?? phoneNumber.trim())
+        : phoneNumber,
       password, // Caller is responsible for hashing before this point.
       roles,
     });

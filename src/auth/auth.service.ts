@@ -23,6 +23,7 @@ import { AuthResponseDto, SessionDto } from './dto/auth-response.dto';
 import { UserToken, UserTokenType } from './entities/user-token.entity';
 import { RefreshTokenRevokeReason } from './entities/refresh-token.entity';
 import { IssuedTokens, RequestContext, TokenService } from './token.service';
+import { phoneLookupCandidates } from '../common/phone';
 
 /**
  * A bcrypt hash of a random string, used as a decoy when the identifier in a
@@ -625,7 +626,13 @@ export class AuthService {
         identifier: trimmed.toLowerCase(),
       });
     } else {
-      qb.where('user.phoneNumber = :identifier', { identifier: trimmed });
+      // "+91 98765 43210", "0091..." and "+919876543210" all find the same
+      // account; the raw input is also tried for rows stored before
+      // normalisation.
+      const phones = phoneLookupCandidates(trimmed);
+      qb.where('user.phoneNumber IN (:...phones)', {
+        phones: phones.length ? phones : [trimmed],
+      });
     }
 
     return qb.getOne();

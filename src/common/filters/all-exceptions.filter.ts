@@ -19,6 +19,8 @@ interface ErrorResponse {
   error?: string;
   /** Present only when NODE_ENV=development. */
   details?: { name: string };
+  /** Locked VIP tip (403): public match details only, never the pick. */
+  teaser?: Record<string, unknown>;
 }
 
 interface ClientHttpError {
@@ -75,6 +77,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     // leaks internals (driver messages, file paths, library errors).
     let message: string | string[] = 'Internal server error';
     let error = 'Internal Server Error';
+    let teaser: Record<string, unknown> | undefined;
 
     if (exception instanceof HttpException) {
       statusCode = exception.getStatus();
@@ -83,9 +86,21 @@ export class AllExceptionsFilter implements ExceptionFilter {
         message = body;
         error = exception.name;
       } else if (body && typeof body === 'object') {
-        const obj = body as { message?: string | string[]; error?: string };
+        const obj = body as {
+          message?: string | string[];
+          error?: string;
+          teaser?: unknown;
+        };
         message = obj.message ?? message;
         error = obj.error ?? exception.name;
+        // Only a 403 may carry a teaser (a locked VIP tip's public details).
+        if (
+          statusCode === 403 &&
+          obj.teaser &&
+          typeof obj.teaser === 'object'
+        ) {
+          teaser = obj.teaser as Record<string, unknown>;
+        }
       }
       // Body-parser JSON failures arrive as a BadRequestException whose
       // message is V8's JSON.parse text, which on current Node can QUOTE the
@@ -196,6 +211,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       message,
       error,
     };
+    if (teaser) body.teaser = teaser;
     if (process.env.NODE_ENV === 'development' && exception instanceof Error) {
       body.details = { name: exception.name };
     }

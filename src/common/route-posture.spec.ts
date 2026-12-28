@@ -13,6 +13,12 @@ import { SubscriptionsController } from '../subscriptions/subscriptions.controll
 import { GamificationController } from '../gamification/gamification.controller';
 import { NotificationsController } from '../notifications/notifications.controller';
 import { HealthController } from '../health/health.controller';
+import {
+  GoController,
+  PromotionsController,
+} from '../promotions/promotions.controller';
+import { AdminPromotionsController } from '../promotions/admin-promotions.controller';
+import { AdminTipsController } from '../admin-tips/admin-tips.controller';
 
 /**
  * Route-posture regression test.
@@ -33,6 +39,10 @@ const controllers: Type<unknown>[] = [
   GamificationController,
   NotificationsController,
   HealthController,
+  PromotionsController,
+  GoController,
+  AdminPromotionsController,
+  AdminTipsController,
 ];
 
 /** Public, state-changing routes that are public BY DESIGN. */
@@ -45,6 +55,7 @@ const PUBLIC_MUTATIONS_ALLOWLIST = new Set([
   'AuthController.resetPassword',
   'AuthController.verifyEmail',
   'PaymentsController.handleWebhook', // signature-verified inside the gateway
+  'PromotionsController.views', // impression counter: throttled, ids joined against partners
 ]);
 
 interface Route {
@@ -68,8 +79,13 @@ function routesOf(ctrl: Type<unknown>): Route[] {
       id: `${ctrl.name}.${name}`,
       method: Reflect.getMetadata(METHOD_METADATA, fn) as RequestMethod,
       path: String(Reflect.getMetadata(PATH_METADATA, fn)),
-      isPublic: Reflect.getMetadata(IS_PUBLIC_KEY, fn) === true,
-      roles: Reflect.getMetadata(ROLES_KEY, fn) as string[] | undefined,
+      // Handler metadata wins, else the controller's (same precedence as the
+      // global guards' getAllAndOverride).
+      isPublic:
+        (Reflect.getMetadata(IS_PUBLIC_KEY, fn) ??
+          Reflect.getMetadata(IS_PUBLIC_KEY, ctrl)) === true,
+      roles: (Reflect.getMetadata(ROLES_KEY, fn) ??
+        Reflect.getMetadata(ROLES_KEY, ctrl)) as string[] | undefined,
     }));
 }
 
@@ -105,6 +121,17 @@ describe('route posture', () => {
     expect(unprotected).toEqual([]);
   });
 
+  it('every promotions admin route requires the admin role and is not public', () => {
+    const admin = all.filter((r) =>
+      r.id.startsWith('AdminPromotionsController.'),
+    );
+    expect(admin.length).toBeGreaterThanOrEqual(10);
+    for (const r of admin) {
+      expect(r.isPublic).toBe(false);
+      expect(r.roles).toContain('admin');
+    }
+  });
+
   it('public GET routes are an explicit, reviewed list (read-only catalogue/feeds/probes)', () => {
     const publicGets = all
       .filter((r) => r.method === RequestMethod.GET && r.isPublic)
@@ -124,6 +151,9 @@ describe('route posture', () => {
         'NotificationsController.config',
         'PaymentsController.getPaymentConfig',
         'PicksController.getAllPicks',
+        'GoController.go',
+        'PromotionsController.list',
+        'PromotionsController.logo',
         'PicksController.getPopular',
         'SubscriptionsController.listPlans',
         'TipsController.facets',
@@ -131,6 +161,7 @@ describe('route posture', () => {
         'TipsController.findOne',
         'TipsController.getStatistics',
         'TipsController.record',
+        'TipsController.teasers',
       ].sort(),
     );
   });

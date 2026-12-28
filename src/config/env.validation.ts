@@ -321,6 +321,16 @@ export class EnvironmentVariables {
   @MinLength(32)
   SSR_PROXY_SECRET?: string;
 
+  /**
+   * Trust Cloudflare's CF-IPCountry header on direct requests (promotion
+   * country targeting). Only safe when the API itself sits behind Cloudflare;
+   * otherwise any client can set it. Default false: the country then comes
+   * only from X-SSR-Client-Country with a valid X-SSR-Auth.
+   */
+  @Transform(toBoolean)
+  @IsBoolean()
+  TRUST_CF_IPCOUNTRY: boolean = false;
+
   /** Rejects webhooks whose signed timestamp is older than this (replay guard). */
   @Transform(toInt)
   @IsInt()
@@ -369,6 +379,8 @@ export class EnvironmentVariables {
   /** Resend free tier: use onboarding@resend.dev until a domain is verified. */
   @IsOptional() @IsString() EMAIL_FROM_EMAIL?: string;
   @IsOptional() @IsString() EMAIL_FROM_NAME?: string;
+  /** Absolute https URL of the PNG logo shown in every email (default: <FRONTEND_URL>/android-chrome-192x192.png). */
+  @IsOptional() @IsString() EMAIL_LOGO_URL?: string;
 
   /** Minimum gap between sends (Resend free tier allows ~2 req/s). */
   @Transform(toInt)

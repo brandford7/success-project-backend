@@ -52,6 +52,12 @@ envs:
   # *.ondigitalocean.app URL). Set 2 ONLY if the API domain is proxied through
   # Cloudflare (orange cloud). Verify after deploy (see the doc).
   - { key: TRUST_PROXY_HOPS, value: "1", scope: RUN_TIME }
+  # Promotions: true ONLY if the API domain is proxied through Cloudflare
+  # (orange cloud); otherwise anyone could forge CF-IPCountry.
+  - { key: TRUST_CF_IPCOUNTRY, value: "false", scope: RUN_TIME }
+  # Shared with Cloudflare Pages as NUXT_SSR_PROXY_SECRET (same value). Needed for
+  # server-side rendering limits, visitor country and promotions. Set in the control panel.
+  - { key: SSR_PROXY_SECRET, scope: RUN_TIME, type: SECRET }
 
 services:
   - name: api
@@ -89,7 +95,7 @@ services:
       # Email
       - { key: EMAIL_PROVIDER, value: resend, scope: RUN_TIME }
       - { key: RESEND_API_KEY, scope: RUN_TIME, type: SECRET }
-      - { key: EMAIL_FROM_EMAIL, scope: RUN_TIME }
+      - { key: EMAIL_FROM_EMAIL, value: "no-reply@successsecretbet.com", scope: RUN_TIME }
       - { key: EMAIL_FROM_NAME, scope: RUN_TIME }
       - { key: SENDGRID_API_KEY, scope: RUN_TIME, type: SECRET }
       # Payments (each gateway: all of its keys, or none)

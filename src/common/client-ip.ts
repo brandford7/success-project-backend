@@ -43,3 +43,42 @@ export function rateLimitIp(req: Req, ssrSecret: string | undefined): string {
   req.clientIp = ip;
   return ip;
 }
+
+/**
+ * Visitor country (ISO 3166-1 alpha-2, upper case) for promotion targeting.
+ *
+ *   - X-SSR-Client-Country: forwarded by the Nuxt server from the
+ *     `cf-ipcountry` header Cloudflare added to the page request. Trusted
+ *     ONLY with a valid X-SSR-Auth (same rule as X-SSR-Client-IP).
+ *   - CF-IPCountry: set by Cloudflare in front of the API. Trusted ONLY when
+ *     `trustCfIpCountry` (env TRUST_CF_IPCOUNTRY) is on, i.e. the API itself
+ *     is behind Cloudflare. Otherwise any client could forge it.
+ *
+ * Returns null when unknown. Cloudflare's `XX` (unknown) and `T1` (Tor) are
+ * treated as unknown, so geo-restricted offers are not shown.
+ */
+export const SSR_CLIENT_COUNTRY_HEADER = 'x-ssr-client-country';
+export const CF_COUNTRY_HEADER = 'cf-ipcountry';
+
+function normaliseCountry(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const c = v.trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(c) || c === 'XX' || c === 'T1') return null;
+  return c;
+}
+
+export function clientCountry(
+  req: Pick<Request, 'headers'>,
+  ssrSecret: string | undefined,
+  trustCfIpCountry = false,
+): string | null {
+  const auth = req.headers[SSR_AUTH_HEADER];
+  if (ssrSecret && typeof auth === 'string' && safeEqual(auth, ssrSecret)) {
+    // The API request came from our Nuxt server, so its own CF-IPCountry
+    // is the server's location, not the visitor's: use only the forwarded one.
+    return normaliseCountry(req.headers[SSR_CLIENT_COUNTRY_HEADER]);
+  }
+  return trustCfIpCountry
+    ? normaliseCountry(req.headers[CF_COUNTRY_HEADER])
+    : null;
+}

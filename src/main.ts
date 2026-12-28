@@ -220,6 +220,7 @@ async function bootstrap() {
       .addTag('subscriptions', 'Plans, subscriptions, entitlements')
       .addTag('payments', 'Gateway checkout and webhooks')
       .addTag('gamification', 'Predictions, points, badges, leaderboards')
+      .addTag('promotions', 'Partner promotions, affiliate redirects')
       .addTag('health', 'Liveness and readiness probes')
       .build();
 

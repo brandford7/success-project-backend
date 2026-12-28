@@ -108,6 +108,33 @@ describe('TipsService access control', () => {
       );
     });
 
+    it('a locked 403 carries only the public teaser, never the pick, odds or reasoning', async () => {
+      const { service, qb } = build();
+      const kickoffTime = new Date('2026-12-28T20:00:00Z');
+      qb.getOne.mockResolvedValue({
+        id: 't',
+        isVip: true,
+        match: 'Arsenal vs Chelsea',
+        league: 'Premier League',
+        kickoffTime,
+        status: 'pending',
+        pick: 'Home win',
+        odds: 1.9,
+        reasoning: 'secret',
+      });
+      const err = await service.findById('t', undefined).catch((e) => e);
+      expect(err).toBeInstanceOf(ForbiddenException);
+      const body = err.getResponse();
+      expect(body.teaser).toEqual({
+        id: 't',
+        match: 'Arsenal vs Chelsea',
+        league: 'Premier League',
+        kickoffTime,
+        status: 'pending',
+      });
+      expect(JSON.stringify(body)).not.toMatch(/Home win|1\.9|secret/);
+    });
+
     it('hides premium tip details from non-VIP users', async () => {
       const { service, qb } = build();
       qb.getOne.mockResolvedValue({ id: 't', isVip: true });

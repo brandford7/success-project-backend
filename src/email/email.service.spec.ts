@@ -11,6 +11,7 @@ interface Opts {
   dailyLimit?: number;
   maxRetries?: number;
   minIntervalMs?: number;
+  logoUrl?: string;
 }
 
 function build(opts: Opts = {}) {
@@ -20,6 +21,7 @@ function build(opts: Opts = {}) {
       resendApiKey: opts.resendApiKey,
       fromEmail: 'onboarding@resend.dev',
       fromName: 'Success Secrets Bet',
+      logoUrl: opts.logoUrl,
       minIntervalMs: opts.minIntervalMs ?? 0,
       dailyLimit: opts.dailyLimit ?? 100,
       maxRetries: opts.maxRetries ?? 3,
@@ -38,6 +40,44 @@ function build(opts: Opts = {}) {
 }
 
 describe('EmailService', () => {
+  describe('responsible-gambling footer', () => {
+    it('uses the international note with links to Gambling Therapy and the site help page', async () => {
+      const { service, send } = build();
+      await service.sendWelcomeEmail('a@b.com', 'Ama');
+      const html: string = send.mock.calls[0][0].html;
+      expect(html).toContain('href="https://www.gamblingtherapy.org"');
+      expect(html).toContain('href="http://frontend.test/responsible-gambling"');
+      expect(html).not.toMatch(/begambleaware/i);
+    });
+  });
+
+  describe('brand header', () => {
+    it('shows the logo and the site name in every email when a logo URL is set', async () => {
+      const { service, send } = build({
+        logoUrl: 'https://successsecretbet.com/android-chrome-192x192.png',
+      });
+      await service.sendWelcomeEmail('a@b.com', 'Ama');
+      await service.sendPasswordResetEmail('a@b.com', 'tok');
+      for (const [msg] of send.mock.calls) {
+        expect(msg.html).toContain(
+          '<img src="https://successsecretbet.com/android-chrome-192x192.png"',
+        );
+        expect(msg.html).toContain('alt="Success Secrets Bet logo"');
+        expect(msg.html).toContain('>Success Secrets Bet</td>');
+        expect(msg.html).toContain('#1b2a62'); // brand navy, not the old teal
+        expect(msg.html).not.toContain('#0f766e');
+      }
+    });
+
+    it('keeps the site name but leaves out the image when no public logo URL exists', async () => {
+      const { service, send } = build();
+      await service.sendWelcomeEmail('a@b.com');
+      const html = send.mock.calls[0][0].html;
+      expect(html).not.toContain('<img');
+      expect(html).toContain('>Success Secrets Bet</td>');
+    });
+  });
+
   describe('provider selection', () => {
     const name = (s: EmailService) => (s as any).provider.name;
 

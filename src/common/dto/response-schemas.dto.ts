@@ -89,6 +89,18 @@ export class TipFacetsDto {
     description: '15 entries, today-7 .. today+7; ignores startDate/endDate',
   })
   days!: TipDayFacetDto[];
+  @ApiProperty({
+    type: () => TipMarketFacetDto,
+    isArray: true,
+    description:
+      'Every market hub (btts, over-2-5, under-2-5, home-win, away-win, draw, correct-score) in that order; ignores the selected market',
+  })
+  markets!: TipMarketFacetDto[];
+}
+
+export class TipMarketFacetDto {
+  @ApiProperty({ example: 'btts' }) market!: string;
+  @ApiProperty({ example: 4 }) count!: number;
 }
 
 export class TipStatisticsDto {

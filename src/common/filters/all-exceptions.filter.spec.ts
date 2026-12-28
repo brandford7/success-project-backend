@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   HttpException,
   InternalServerErrorException,
   NotFoundException,
@@ -118,6 +119,17 @@ describe('AllExceptionsFilter (no information leakage)', () => {
     );
     expect(status).toBe(500);
     expect(body.message).toBe('Internal server error');
+  });
+
+  it('passes a locked tip teaser through on a 403 only', () => {
+    const teaser = { id: 't', match: 'A vs B' };
+    const f = run(new ForbiddenException({ message: 'VIP', teaser }));
+    expect(f.status).toBe(403);
+    expect(f.body.message).toBe('VIP');
+    expect(f.body.teaser).toEqual(teaser);
+    const nf = run(new NotFoundException({ message: 'x', teaser }));
+    expect(nf.body.teaser).toBeUndefined();
+    expect(run(new ForbiddenException('no')).body.teaser).toBeUndefined();
   });
 
   it('keeps the HTTP status of non-Nest HttpExceptions', () => {

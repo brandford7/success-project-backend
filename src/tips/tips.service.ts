@@ -21,6 +21,13 @@ import { LeaguesService } from '../league/league.service';
 import { UpdateTipStatusDto } from './dto/update-tip-status.dto';
 import { GamificationService } from '../gamification/gamification.service';
 import { canonicalPick } from './markets';
+import {
+  TIP_MARKETS,
+  isTipMarket,
+  marketCaseSql,
+  marketWhere,
+  type TipMarket,
+} from './market-hubs';
 
 const VERSION_KEY = 'tips:version';
 const TIP_COLUMNS = [
@@ -256,6 +263,8 @@ export class TipsService {
         effectiveVip,
         query.view,
         normaliseSearch(query.search),
+        searchInFor(query),
+        query.market ?? null,
         page,
         limit,
       ],
@@ -280,6 +289,8 @@ export class TipsService {
         effectiveVip,
         query.view,
         normaliseSearch(query.search),
+        searchInFor(query),
+        query.market ?? null,
       ],
     )}`;
     let total = await this.cache.get<number>(countKey);
@@ -314,7 +325,7 @@ export class TipsService {
     qb: SelectQueryBuilder<Tip>,
     query: QueryTipsDto,
     entitled: boolean,
-    omit: { league?: boolean; dates?: boolean } = {},
+    omit: { league?: boolean; dates?: boolean; market?: boolean } = {},
     showScheduled = false,
   ): void {
     if (!showScheduled) qb.andWhere(TipsService.PUBLISHED_SQL);
@@ -336,8 +347,19 @@ export class TipsService {
     const search = normaliseSearch(query.search);
     if (search) {
       const escaped = escapeLike(search);
-      // Served by idx_tips_match_trgm (pg_trgm GIN) when the extension exists.
-      qb.andWhere('tip.match ILIKE :search', { search: `%${escaped}%` });
+      // Served by idx_tips_match_trgm (and idx_tips_league_trgm for
+      // teams_league) when the pg_trgm extension exists.
+      if (searchInFor(query) === 'teams_league') {
+        qb.andWhere('(tip.match ILIKE :search OR tip.league ILIKE :search)', {
+          search: `%${escaped}%`,
+        });
+      } else {
+        qb.andWhere('tip.match ILIKE :search', { search: `%${escaped}%` });
+      }
+    }
+    if (query.market && !omit.market && isTipMarket(query.market)) {
+      const m = marketWhere(query.market);
+      qb.andWhere(m.sql, m.params);
     }
     if (!omit.dates) {
       if (query.startDate) {
@@ -379,6 +401,8 @@ export class TipsService {
         entitled ? query.isVip : false,
         query.view,
         normaliseSearch(query.search),
+        searchInFor(query),
+        query.market ?? null,
       ],
     )}`;
     const hit = await this.cache.get<TipFacets>(key);
@@ -440,6 +464,32 @@ export class TipsService {
       days.push({ date: d, count: byDay.get(d) ?? 0 });
     }
 
+    // Market hubs: same filters except the market itself, grouped by the
+    // canonical category + pick (tips/market-hubs.ts). Every hub is listed,
+    // 0 when it has no tips, in the fixed hub order.
+    const marketsQb = this.tipRepository.createQueryBuilder('tip');
+    this.applyFilters(
+      marketsQb,
+      query,
+      entitled,
+      { market: true },
+      this.seesScheduled(user),
+    );
+    const marketRows = await marketsQb
+      .select(marketCaseSql(), 'market')
+      .addSelect('COUNT(*)::int', 'count')
+      .groupBy('market')
+      .getRawMany<{ market: string | null; count: number }>();
+    const byMarket = new Map(
+      (marketRows ?? [])
+        .filter((r) => isTipMarket(r?.market))
+        .map((r) => [r.market as string, Number(r.count)]),
+    );
+    const markets = TIP_MARKETS.map((m) => ({
+      market: m,
+      count: byMarket.get(m) ?? 0,
+    }));
+
     const leagues = leagueRows.map((r) => ({
       league: r.league,
       country: r.country ?? null,
@@ -450,6 +500,72 @@ export class TipsService {
       total: leagues.reduce((n, l) => n + l.count, 0),
       leagues,
       days,
+      markets,
+    };
+    await this.cache.set(key, result, 60_000);
+    return result;
+  }
+
+  /**
+   * Locked VIP teasers for public pages (e.g. "VIP tips today"): published,
+   * pending VIP tips in a UTC day range, soonest first. ONLY match, league,
+   * kickoff and status are returned: never the pick, market, odds or reasoning,
+   * so the teaser cannot leak what members pay for. Same for every caller
+   * (cached 60 s per filter set; tip writes invalidate).
+   */
+  async getTeasers(query: {
+    startDate?: string;
+    endDate?: string;
+    league?: string;
+    limit?: number;
+  }): Promise<{ data: TipTeaser[] }> {
+    const limit = Math.min(Math.max(query.limit ?? 10, 1), 30);
+    const start = new Date(query.startDate ?? new Date().toISOString());
+    start.setUTCHours(0, 0, 0, 0);
+    const end = new Date(query.endDate ?? start.toISOString());
+    end.setUTCHours(23, 59, 59, 999);
+    const league = query.league?.trim() || null;
+    const key = `tips:teasers:${await this.version()}:${JSON.stringify([
+      start.toISOString(),
+      end.toISOString(),
+      league?.toLowerCase() ?? null,
+      limit,
+    ])}`;
+    const hit = await this.cache.get<{ data: TipTeaser[] }>(key);
+    if (hit) return hit;
+
+    const qb = this.tipRepository
+      .createQueryBuilder('tip')
+      .select([
+        'tip.id',
+        'tip.match',
+        'tip.league',
+        'tip.kickoffTime',
+        'tip.status',
+      ])
+      .where('tip.isVip = true')
+      .andWhere('tip.status = :pending', { pending: TipStatus.PENDING })
+      .andWhere(TipsService.PUBLISHED_SQL)
+      .andWhere('tip.kickoffTime >= :start AND tip.kickoffTime <= :end', {
+        start,
+        end,
+      });
+    if (league) {
+      qb.andWhere('tip.league ILIKE :league', { league: escapeLike(league) });
+    }
+    const rows = await qb
+      .orderBy('tip.kickoffTime', 'ASC')
+      .addOrderBy('tip.id', 'ASC')
+      .limit(limit)
+      .getMany();
+    const result = {
+      data: rows.map((t) => ({
+        id: t.id,
+        match: t.match,
+        league: t.league,
+        kickoffTime: t.kickoffTime,
+        status: t.status,
+      })),
     };
     await this.cache.set(key, result, 60_000);
     return result;
@@ -532,10 +648,20 @@ export class TipsService {
     }
 
     // SECURITY: premium tip details were readable by id with no auth at all.
+    // The 403 carries a public teaser (teams, league, kickoff, status; never the
+    // pick, odds or reasoning) so the locked page can have a neutral, dated title.
     if (tip.isVip && !this.canSeeVip(user)) {
-      throw new ForbiddenException(
-        'VIP subscription required to view this tip',
-      );
+      throw new ForbiddenException({
+        message: 'VIP subscription required to view this tip',
+        error: 'Forbidden',
+        teaser: {
+          id: tip.id,
+          match: tip.match,
+          league: tip.league,
+          kickoffTime: tip.kickoffTime,
+          status: tip.status,
+        },
+      });
     }
     return this.stripCreator(tip);
   }
@@ -641,6 +767,15 @@ export interface TipRecord {
   }>;
 }
 
+/** A locked VIP tip as shown to everyone: no pick, market, odds or reasoning. */
+export interface TipTeaser {
+  id: string;
+  match: string;
+  league: string;
+  kickoffTime: Date;
+  status: TipStatus;
+}
+
 export interface TipFacets {
   timezone: 'UTC';
   /** Tips matching the filters except league (sum of league counts). */
@@ -648,6 +783,8 @@ export interface TipFacets {
   leagues: Array<{ league: string; country: string | null; count: number }>;
   /** today-7 .. today+7, every day present (count 0 when none). */
   days: Array<{ date: string; count: number }>;
+  /** Market hubs (tips/market-hubs.ts) with counts; ignores the selected market. */
+  markets: Array<{ market: TipMarket; count: number }>;
 }
 
 /** Escape LIKE wildcards so user input is matched literally. */
@@ -658,6 +795,11 @@ function escapeLike(value: string): string {
 function normaliseSearch(search: string | undefined): string | undefined {
   const s = search?.trim();
   return s && s.length >= 2 ? s.toLowerCase() : undefined;
+}
+
+/** Which fields `search` matches; anything but `teams_league` is the team search. */
+function searchInFor(query: QueryTipsDto): 'teams' | 'teams_league' {
+  return query.searchIn === 'teams_league' ? 'teams_league' : 'teams';
 }
 
 /** Statuses a query may match: the view's set narrowed by an explicit status. */

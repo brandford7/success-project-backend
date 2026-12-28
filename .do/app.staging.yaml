@@ -39,6 +39,8 @@ envs:
   # 1 = App Platform's edge (the *.ondigitalocean.app URL). Verify via /api/auth/sessions after login.
   - { key: TRUST_PROXY_HOPS, value: "1", scope: RUN_TIME }
   - { key: SSR_PROXY_SECRET, scope: RUN_TIME, type: SECRET }
+  # Promotions: the API is not behind Cloudflare here, so CF-IPCountry must not be trusted.
+  - { key: TRUST_CF_IPCOUNTRY, value: "false", scope: RUN_TIME }
 
 services:
   - name: api
@@ -79,7 +81,7 @@ services:
       # Email: leave RESEND_API_KEY empty for log-only staging, or set it to test real emails
       - { key: EMAIL_PROVIDER, value: resend, scope: RUN_TIME }
       - { key: RESEND_API_KEY, scope: RUN_TIME, type: SECRET }
-      - { key: EMAIL_FROM_EMAIL, scope: RUN_TIME }
+      - { key: EMAIL_FROM_EMAIL, value: "no-reply@successsecretbet.com", scope: RUN_TIME }
       - { key: EMAIL_FROM_NAME, value: "Success Secrets Bet", scope: RUN_TIME }
       # Payments: leave all unset for now (tested separately). Each gateway needs all of its keys, or none.
       # Web push (all four, or none = push disabled). Reuse the values from your local backend/.env.

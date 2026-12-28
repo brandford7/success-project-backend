@@ -982,3 +982,50 @@ Verified on scratch DB `bkfix_at` (dropped):
 - **Low:** reusing an idempotency key with different content gets 409.
 - **Low:** a public tip that already has predictions cannot be hidden again by scheduling.
 - **M8:** pick autocomplete accepts aliases ("home" or "1" finds "Home win"), and catalogue counts now track real usage.
+
+# Partner promotions (affiliates and ad placements)
+
+New `promotions` module; the full request/response contract is in `PROMOTIONS_API.md`. Migration `1795900000000-Promotions` (additive; verified up, down, up and no drift on `ssb_demo`) adds `promo_partners`, `promo_clicks` (with `firstOfDay` and the partial unique index `UQ_promo_clicks_first`), `promo_daily_stats` (`views`, `clicks`, `uniqueClicks`, index on `day`) and the single-row `promo_settings`. New env var `TRUST_CF_IPCOUNTRY` (default `false`; set to `false` in both `.do` specs).
+
+| Endpoint | Auth | Notes |
+|---|---|---|
+| `GET /promotions?placement=&tipId=` | public (token optional) | Placements: `tip_line, home, dashboard, bookmakers, list_row, footer`. Filters: active, date window, country, VIP. Empty list = render nothing. |
+| `GET /go/:slug?p=&t=` | public, 20/10 s and 60/min | Logs the click and 302s to the partner's **stored** URL. Unknown, inactive or out-of-date partners, a country the partner is not licensed for (or an unknown one), and throttled requests all get a 302 to `<FRONTEND_URL>/bookmakers` with no click counted. Never JSON, never cookies. |
+| `GET /promotions/logo/:id/:hash` | public | Immutable 1-year cache, `nosniff`, sandbox CSP, CORP `cross-origin`. |
+| `POST /promotions/views` | public, 10/10 s and 30/min | Batched impressions (max 20), counted per day, only for placements the partner is assigned to. |
+| `/admin/promotions` (list, create, `PATCH/DELETE :id`, `POST/DELETE :id/logo`, `POST reorder`, `GET/PATCH settings`, `GET stats`) | admin role | CRUD, logo upload (multipart field `logo`), ordering (full id list only), list-row switch, views/clicks/unique clicks/CTR. |
+
+**Rules**
+- **Country:** the API is not behind Cloudflare, so the country comes only from `X-SSR-Client-Country` with a valid `X-SSR-Auth` (the same trust rule as the IP; a valid SSR call without it counts as unknown). `CF-IPCountry` is read only when `TRUST_CF_IPCOUNTRY=true`. `XX` and `T1` count as unknown. A partner with a countries list is shown, and linked by `/go`, only for a known, listed country. See `clientCountry()` in `common/client-ip.ts`.
+- **Calling through Nuxt:** the frontend sends every promotion call (list, views, `/go`) through its Nuxt server with `X-SSR-Auth`, `X-SSR-Client-IP` and `X-SSR-Client-Country`. Throttling and the click's visitor hash then use the forwarded IP (`rateLimitIp`). `/go` answers a plain 302 with an absolute `Location` and no cookies, which the Nuxt route passes on.
+- **VIP:** `hasVipAccess` users get nothing for the placements in `promo_settings.vipHidePlacements` (default `home, dashboard, list_row`). `list_row` stays empty until an admin turns `listRowEnabled` on.
+- **Rotation:** `tip_line` (3), `home`/`dashboard`/`list_row` (1) use weighted random sampling without replacement. `bookmakers` (50) and `footer` (12) follow the admin order.
+- **Cache:** the DB read is cached for 60 s per placement through the shared cache manager, and every admin write clears it. Dates, country and VIP are applied per request, so an offer disappears the moment it ends.
+- **Counting:**
+  - `clicks` counts every click.
+  - `uniqueClicks` counts only the visitor's first click per partner and UTC day. The insert claims the `firstOfDay` slot with `ON CONFLICT ... DO NOTHING` on the partial unique index, so the count stays right under concurrency. The visitor hash already rotates daily.
+  - Admin CTR = `uniqueClicks / views`.
+
+**Security**
+- **No open redirect:** the redirect target is only ever `promo_partners.affiliateUrl`, re-validated at redirect time. Query values only feed the click log (`p` must be a valid placement, otherwise `unknown`; `t` must be a UUID, otherwise null). The affiliate URL is never sent to the browser.
+- **URL rule:** absolute `https://`, a real dotted host (not localhost), no credentials, no whitespace, control characters or backslashes, at most 2048 chars. Applied in the DTO (`@IsAffiliateUrl`) and again in the service.
+- **Logo:** PNG, JPEG or WebP, identified by magic bytes (the filename and declared type are ignored, and SVG is refused). Max 200 KB (multer limit, so 413) and 16-2000 px. Pixel size is read from the header and returned as `logoWidth`/`logoHeight` so the UI can reserve space (no CLS). The URL carries a content hash, so a new upload gets a new URL.
+- **Privacy:** clicks store the partner, placement, tip id, country and `visitorHash = sha256(HMAC(JWT_SECRET, "promo-visitor-salt:" + UTC day) + ":" + ip)`. No raw IP is stored, and the salt rotates daily. A nightly job, run under an advisory lock so only one instance does it, deletes click rows older than 180 days; the daily aggregates are kept.
+- **Inflation:** views count only for the partner's assigned placements, with a tight throttle; unique clicks drive CTR; a throttled `/go` redirects without counting.
+- **Route posture:** `route-posture.spec.ts` now covers the promotions and admin-tips controllers and reads class-level `@Roles`/`@Public` as well. `PromotionsController.views` is allowlisted as a public mutation, and the three public GETs are on the reviewed list.
+
+**Verified live** (local build against `ssb_demo`, smoke partners removed afterwards):
+- country filtering; a forged SSR country ignored, a valid one honoured;
+- `/go` 302 to the stored URL with an `https://evil` query ignored; the 21st request in 10 s throttled;
+- logo headers and a wrong-hash 404;
+- view dedupe;
+- admin: 401 without a token; a `javascript:` URL gave 400, a duplicate slug 409, an SVG logo 400 and a 250 KB logo 413;
+- reorder, stats, and delete cascading to clicks and stats.
+
+# Admin tips search: teams or league
+
+- `GET /tips` takes an optional `searchIn=teams|teams_league` (`QueryTipsDto`, `@IsIn`). `teams` (default) keeps the public team search on `tip.match`. `teams_league` matches `tip.match ILIKE :search OR tip.league ILIKE :search` (partial, case-insensitive, LIKE wildcards escaped), served by `idx_tips_match_trgm` and `idx_tips_league_trgm`; no migration needed. `searchIn` is part of the feed, count and facet cache keys. Used by the admin tips list ("Search teams or league").
+- Tests (`src/tips/tips-filters.spec.ts`): the OR condition, a league-only match ("prem" finds Premier League, not the teams), cache-key separation, no condition without a usable search, DTO validation.
+
+## SEO: locked VIP tip teaser on 403
+`GET /tips/:id` for a VIP tip and a non-entitled caller still answers 403, and the body now carries `teaser: { id, match, league, kickoffTime, status }` (never pick, odds, market or reasoning) so the website can give the locked page a neutral, dated title. `AllExceptionsFilter` passes `teaser` through on 403 responses only. Tests: `tips.service.spec.ts`, `all-exceptions.filter.spec.ts`.

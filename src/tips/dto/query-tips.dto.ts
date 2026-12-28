@@ -11,9 +11,14 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { TipStatus } from '../entities/tip.entity';
+import { TIP_MARKETS, type TipMarket } from '../market-hubs';
 
 export const TIP_VIEWS = ['upcoming', 'results'] as const;
 export type TipView = (typeof TIP_VIEWS)[number];
+
+/** Where `search` looks: team names only (default) or team names and the league. */
+export const TIP_SEARCH_IN = ['teams', 'teams_league'] as const;
+export type TipSearchIn = (typeof TIP_SEARCH_IN)[number];
 
 export class QueryTipsDto {
   @IsOptional()
@@ -81,4 +86,22 @@ export class QueryTipsDto {
   @IsString()
   @MaxLength(60)
   search?: string;
+
+  /**
+   * Fields `search` matches. `teams` (default) = the match text only, as the
+   * public team search. `teams_league` also matches the league name (the admin
+   * tips list: "Search teams or league"). Served by idx_tips_match_trgm and
+   * idx_tips_league_trgm.
+   */
+  @IsOptional()
+  @IsIn(TIP_SEARCH_IN)
+  searchIn?: TipSearchIn;
+
+  /**
+   * Market hub filter (website /tips/market/<key>): matches the canonical
+   * category + pick (see tips/market-hubs.ts). Unknown keys are rejected.
+   */
+  @IsOptional()
+  @IsIn(TIP_MARKETS)
+  market?: TipMarket;
 }

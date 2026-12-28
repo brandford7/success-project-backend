@@ -88,6 +88,10 @@ export class AppConfigService {
   get ssrProxySecret(): string | undefined {
     return this.get('SSR_PROXY_SECRET');
   }
+  /** Trust CF-IPCountry on direct requests (only when the API is behind Cloudflare). */
+  get trustCfIpCountry(): boolean {
+    return this.get('TRUST_CF_IPCOUNTRY') === true;
+  }
   get migrationStatementTimeoutMs(): number {
     return this.get('MIGRATION_STATEMENT_TIMEOUT_MS');
   }
@@ -264,10 +268,25 @@ export class AppConfigService {
         this.get('EMAIL_FROM_NAME') ??
         this.get('SENDGRID_FROM_NAME') ??
         BRAND_NAME,
+      logoUrl: this.emailLogoUrl(),
       minIntervalMs: this.get('EMAIL_MIN_INTERVAL_MS'),
       dailyLimit: this.get('EMAIL_DAILY_LIMIT'),
       maxRetries: this.get('EMAIL_MAX_RETRIES'),
     };
+  }
+
+  /**
+   * Email clients can only load images from public https addresses, so the
+   * logo is used only when it resolves to one (never localhost or http).
+   */
+  private emailLogoUrl(): string | undefined {
+    const explicit = this.get('EMAIL_LOGO_URL')?.trim();
+    const frontend = this.get('FRONTEND_URL')?.replace(/\/+$/, '');
+    const url =
+      explicit || (frontend ? `${frontend}/android-chrome-192x192.png` : '');
+    if (!/^https:\/\//i.test(url)) return undefined;
+    if (/^https:\/\/(localhost|127\.|0\.0\.0\.0)/i.test(url)) return undefined;
+    return url;
   }
 
   get sendgrid() {

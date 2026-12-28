@@ -108,6 +108,60 @@ describe('tips feed: views, search, ordering', () => {
     await b.service.findAll({ search: 'x' });
     expect(where(b.qbs[0])).not.toContain('tip.match ILIKE :search');
   });
+
+  it('searchIn=teams_league matches the match text or the league (admin list)', async () => {
+    const { service, qbs } = build();
+    await service.findAll({ search: 'Premier', searchIn: 'teams_league' });
+    expect(qbs[0].calls).toContainEqual([
+      '(tip.match ILIKE :search OR tip.league ILIKE :search)',
+      { search: '%premier%' },
+    ]);
+    expect(where(qbs[0])).not.toContain('tip.match ILIKE :search');
+  });
+
+  it('league-only match: "prem" finds Premier League tips (partial, case-insensitive)', async () => {
+    const { service, qbs } = build();
+    await service.findAll({ search: 'PREM', searchIn: 'teams_league' });
+    const call = qbs[0].calls.find((c: unknown[]) =>
+      String(c[0]).includes('tip.league ILIKE :search'),
+    );
+    expect(call).toBeDefined();
+    const pattern = (call[1] as { search: string }).search;
+    expect(pattern).toBe('%prem%');
+    // the same pattern, read as Postgres ILIKE, matches the league but not the teams
+    const ilike = (value: string, p: string) =>
+      new RegExp(
+        '^' +
+          p
+            .split('%')
+            .map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+            .join('.*') +
+          '$',
+        'i',
+      ).test(value);
+    expect(ilike('Premier League', pattern)).toBe(true);
+    expect(ilike('Ghana Premier League', pattern)).toBe(true);
+    expect(ilike('Arsenal vs Chelsea', pattern)).toBe(false);
+  });
+
+  it('searchIn is part of the cache key (team-only and team+league results never mix)', async () => {
+    const { service, qbs } = build();
+    await service.findAll({ search: 'Premier' });
+    await service.findAll({ search: 'Premier', searchIn: 'teams_league' });
+    // the second call is not a cache hit: it builds its own query
+    expect(qbs.length).toBe(2);
+    expect(where(qbs[1])).toContain(
+      '(tip.match ILIKE :search OR tip.league ILIKE :search)',
+    );
+  });
+
+  it('searchIn without a usable search adds no condition', async () => {
+    const { service, qbs } = build();
+    await service.findAll({ searchIn: 'teams_league' });
+    expect(where(qbs[0]).some((w: string) => w.includes(':search'))).toBe(
+      false,
+    );
+  });
 });
 
 describe('GET /tips/facets', () => {
@@ -156,7 +210,7 @@ describe('GET /tips/facets', () => {
     await service.getFacets({ isVip: true }, vip());
     expect(qbs[0].calls).toContainEqual(['tip.isVip = :vip', { vip: true }]);
     await service.getFacets({ isVip: true }, vip());
-    expect(repo.createQueryBuilder).toHaveBeenCalledTimes(2); // second call cached
+    expect(repo.createQueryBuilder).toHaveBeenCalledTimes(3); // leagues, days, markets; second call cached
   });
 });
 
@@ -181,5 +235,23 @@ describe('scheduled tips never leak to non-admin reads', () => {
     const a = build();
     await a.service.findAll({}, admin);
     expect(where(a.qbs[0])).not.toContain(PUB);
+  });
+});
+
+describe('QueryTipsDto.searchIn', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const { plainToInstance } = require('class-transformer');
+  const { validate } = require('class-validator');
+  const { QueryTipsDto } = require('./dto/query-tips.dto');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const errorsFor = async (searchIn: unknown) =>
+    (await validate(plainToInstance(QueryTipsDto, { searchIn }))).map(
+      (e: { property: string }) => e.property,
+    );
+
+  it('accepts teams and teams_league, rejects anything else', async () => {
+    expect(await errorsFor('teams')).toEqual([]);
+    expect(await errorsFor('teams_league')).toEqual([]);
+    expect(await errorsFor('league')).toContain('searchIn');
   });
 });

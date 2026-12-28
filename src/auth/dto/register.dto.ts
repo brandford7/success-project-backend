@@ -1,5 +1,6 @@
 import { Transform } from 'class-transformer';
-import { trim, trimLower } from '../../common/transformers';
+import { trimLower } from '../../common/transformers';
+import { E164, PHONE_FORMAT_MESSAGE, toE164 } from '../../common/phone';
 import {
   IsEmail,
   IsNotEmpty,
@@ -22,10 +23,9 @@ export class RegisterDto {
   @ValidateIf((o: RegisterDto) => !o.email)
   @IsString()
   @IsNotEmpty({ message: 'Email or phone number is required' })
-  @Matches(/^(\+?233|0)[2-5]\d{8}$|^(\+?234|0)[7-9]\d{9}$/, {
-    message: 'Phone number must be a valid Ghana or Nigeria number',
-  })
-  @Transform(trim)
+  // any country, stored in canonical E.164 so uniqueness holds however it was typed
+  @Matches(E164, { message: PHONE_FORMAT_MESSAGE })
+  @Transform(toE164)
   phoneNumber?: string;
 
   @IsString()

@@ -18,6 +18,7 @@ import { CreateTipDto } from './dto/create-tip.dto';
 import { UpdateTipDto } from './dto/update-tip.dto';
 import { QueryTipsDto } from './dto/query-tips.dto';
 import { QueryRecordDto } from './dto/query-record.dto';
+import { QueryTeasersDto } from './dto/query-teasers.dto';
 
 import { User } from '../users/entities/user.entity';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
@@ -90,6 +91,16 @@ export class TipsController {
   @ApiOkResponse({ type: TipRecordDto })
   async record(@Query() q: QueryRecordDto, @CurrentUser() user?: User) {
     return this.tipsService.getRecord(q.access, q.limit, user);
+  }
+
+  @Get('teasers')
+  @Public()
+  @ApiOperation({
+    summary:
+      'Locked VIP teasers for public pages: published, pending VIP tips in a UTC day range (default today). Match, league, kickoff and status only, never the pick, market or odds.',
+  })
+  async teasers(@Query() q: QueryTeasersDto) {
+    return this.tipsService.getTeasers(q);
   }
 
   @Get('statistics')

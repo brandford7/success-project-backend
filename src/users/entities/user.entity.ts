@@ -13,6 +13,7 @@ import { Exclude } from 'class-transformer';
 import { ApiHideProperty, ApiProperty } from '@nestjs/swagger';
 import { Role } from '../../role/entities/role.entity';
 import type { Subscription } from '../../subscriptions/entities/subscription.entity';
+import { normalizePhone } from '../../common/phone';
 import {
   hasVipAccess,
   type VipAccessSnapshot,
@@ -198,6 +199,8 @@ export class User {
   }
 
   static normalizePhoneNumber(phone: string): string {
+    const e164 = normalizePhone(phone);
+    if (e164) return e164;
     let normalized = phone.replace(/[\s\-()]/g, '');
     if (!normalized.startsWith('+')) {
       normalized = '+' + normalized;

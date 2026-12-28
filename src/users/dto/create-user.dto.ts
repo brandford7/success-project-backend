@@ -10,7 +10,8 @@ import {
   IsOptional,
 } from 'class-validator';
 import { Transform } from 'class-transformer';
-import { trim, trimLower } from '../../common/transformers';
+import { trimLower } from '../../common/transformers';
+import { E164, PHONE_FORMAT_MESSAGE, toE164 } from '../../common/phone';
 
 export class CreateUserDto {
   @ValidateIf((o: CreateUserDto) => !o.phoneNumber)
@@ -22,11 +23,8 @@ export class CreateUserDto {
   @ValidateIf((o: CreateUserDto) => !o.email)
   @IsString()
   @IsNotEmpty({ message: 'Email or phone number is required' })
-  @Matches(/^\+?[1-9]\d{1,14}$/, {
-    message:
-      'Phone number must be a valid international format (e.g., +1234567890)',
-  })
-  @Transform(trim)
+  @Matches(E164, { message: PHONE_FORMAT_MESSAGE })
+  @Transform(toE164)
   phoneNumber?: string | null;
 
   @IsString()

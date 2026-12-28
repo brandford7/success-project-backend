@@ -9,7 +9,7 @@ import {
 import { LogProvider } from './providers/log.provider';
 import { ResendProvider } from './providers/resend.provider';
 import { SendGridProvider } from './providers/sendgrid.provider';
-import { BRAND_NAME, RESPONSIBLE_GAMBLING_NOTE } from '../common/brand';
+import { BRAND_NAME, responsibleGamblingFooterHtml } from '../common/brand';
 
 /**
  * 'high' = transactional mail a user is waiting on (reset, verification,
@@ -20,6 +20,9 @@ export type EmailPriority = 'high' | 'low';
 
 /** Share of the daily quota reserved for 'high' priority mail. */
 const HIGH_PRIORITY_RESERVE = 0.2;
+
+/** Brand navy from the site palette ("Ink & Pitch" primary #1B2A62). */
+const BRAND_INK = '#1b2a62';
 
 @Injectable()
 export class EmailService {
@@ -62,35 +65,51 @@ export class EmailService {
   }
 
   /**
-   * One shared, inline-styled layout for every email: brand header, body,
-   * and a footer with the responsible-gambling note (18+, no guarantees).
+   * One shared, inline-styled layout for every email: a white header with the
+   * site's logo and name, the heading and body, and a footer with the
+   * responsible-gambling note. Table-based so it renders the same in Gmail,
+   * Outlook and Apple Mail. The logo is skipped when there is no public https
+   * URL for it (local development), and the name always shows.
    */
-  private layout(heading: string, body: string, accent = '#0f766e'): string {
+  private layout(heading: string, body: string): string {
+    const logoUrl = this.appConfig.email.logoUrl;
+    const logo = logoUrl
+      ? `<td style="padding-right:12px;vertical-align:middle;"><img src="${logoUrl}" width="44" height="44" alt="${BRAND_NAME} logo" style="display:block;width:44px;height:44px;border-radius:8px;border:0;"></td>`
+      : '';
     return `
       <!DOCTYPE html>
       <html>
-        <head><meta charset="utf-8"><title>${BRAND_NAME}</title></head>
-        <body style="margin:0;background:#f3f4f6;font-family:Arial,Helvetica,sans-serif;line-height:1.6;color:#1f2937;">
-          <div style="max-width:600px;margin:0 auto;padding:24px;">
-            <div style="background:${accent};color:#ffffff;padding:24px 28px;border-radius:8px 8px 0 0;">
-              <div style="font-size:13px;letter-spacing:0.02em;opacity:0.9;">${BRAND_NAME}</div>
-              <h1 style="margin:6px 0 0;font-size:22px;">${heading}</h1>
-            </div>
-            <div style="background:#ffffff;padding:28px;border-radius:0 0 8px 8px;">
-              ${body}
-            </div>
-            <div style="text-align:center;margin-top:20px;color:#6b7280;font-size:12px;">
-              <p style="margin:0 0 6px;">${RESPONSIBLE_GAMBLING_NOTE}</p>
-              <p style="margin:0;">&copy; ${new Date().getFullYear()} ${BRAND_NAME}. All rights reserved.</p>
-            </div>
-          </div>
+        <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${BRAND_NAME}</title></head>
+        <body style="margin:0;background:#f5f6fa;font-family:Arial,Helvetica,sans-serif;line-height:1.6;color:#0a1120;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f5f6fa;">
+            <tr><td align="center" style="padding:24px 12px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border:1px solid #d4dae7;border-radius:10px;">
+                <tr><td style="padding:20px 28px;border-bottom:1px solid #d4dae7;">
+                  <table role="presentation" cellpadding="0" cellspacing="0"><tr>
+                    ${logo}
+                    <td style="vertical-align:middle;font-size:18px;font-weight:bold;color:${BRAND_INK};letter-spacing:0.01em;">${BRAND_NAME}</td>
+                  </tr></table>
+                </td></tr>
+                <tr><td style="padding:28px;">
+                  <h1 style="margin:0 0 16px;font-size:22px;line-height:1.3;color:#0a1120;">${heading}</h1>
+                  ${body}
+                </td></tr>
+              </table>
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;">
+                <tr><td style="text-align:center;padding:18px 12px 0;color:#3a465e;font-size:12px;">
+                  <p style="margin:0 0 6px;">${responsibleGamblingFooterHtml(this.configService.get<string>('FRONTEND_URL'))}</p>
+                  <p style="margin:0;">&copy; ${new Date().getFullYear()} ${BRAND_NAME}. All rights reserved.</p>
+                </td></tr>
+              </table>
+            </td></tr>
+          </table>
         </body>
       </html>
     `;
   }
 
-  private button(href: string, label: string, color = '#0f766e'): string {
-    return `<p style="text-align:center;margin:24px 0;"><a href="${href}" style="display:inline-block;background:${color};color:#ffffff;padding:12px 28px;text-decoration:none;border-radius:6px;font-weight:bold;">${label}</a></p>`;
+  private button(href: string, label: string, color = BRAND_INK): string {
+    return `<p style="text-align:center;margin:24px 0;"><a href="${href}" style="display:inline-block;background:${color};color:#ffffff;padding:12px 28px;text-decoration:none;border-radius:8px;font-weight:bold;">${label}</a></p>`;
   }
 
   async sendPasswordResetEmail(to: string, resetToken: string): Promise<void> {
@@ -102,7 +121,7 @@ export class EmailService {
        <p>We received a request to reset the password for your ${BRAND_NAME} account. Use the button below to choose a new one:</p>
        ${this.button(resetUrl, 'Reset password')}
        <p>Or copy and paste this link into your browser:</p>
-       <p style="word-break:break-all;color:#0f766e;">${resetUrl}</p>
+       <p style="word-break:break-all;color:${BRAND_INK};">${resetUrl}</p>
        <p><strong>This link expires in 1 hour.</strong></p>
        <p>If you didn't request a password reset, you can safely ignore this email.</p>`,
     );
@@ -132,7 +151,6 @@ export class EmailService {
          <li>Detailed match analysis</li>
        </ul>
        ${this.button(`${this.configService.get('FRONTEND_URL')}/tips/vip`, 'View VIP tips', '#b45309')}`,
-      '#b45309',
     );
     await this.sendEmail(to, subject, html);
   }
@@ -145,7 +163,7 @@ export class EmailService {
       `<p>Please confirm this is your email address:</p>
        ${this.button(verifyUrl, 'Verify email')}
        <p>Or copy and paste this link into your browser:</p>
-       <p style="word-break:break-all;color:#0f766e;">${verifyUrl}</p>
+       <p style="word-break:break-all;color:${BRAND_INK};">${verifyUrl}</p>
        <p><strong>This link expires in 24 hours.</strong></p>`,
     );
     await this.sendEmail(to, subject, html);
