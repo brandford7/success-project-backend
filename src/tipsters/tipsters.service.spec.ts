@@ -411,6 +411,17 @@ describe('TipstersService: lock window on edit and delete', () => {
     }
   });
 
+  it('a locked tip says locked even when the resent kickoff is too soon', async () => {
+    const kickoff = inMin(3);
+    const { svc } = setup({ ownTip: tipRow({ kickoffTime: kickoff }) });
+    await expect(
+      svc.updateTip(tipster, TID, {
+        ...validTip(),
+        kickoffTime: kickoff.toISOString(),
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
   it('a settled tip is locked even before kickoff (e.g. void)', async () => {
     const { svc } = setup({ ownTip: tipRow({ status: TipStatus.VOID }) });
     await expect(svc.deleteTip(tipster, TID)).rejects.toBeInstanceOf(

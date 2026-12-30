@@ -51,7 +51,7 @@ export class TipstersController {
 
   @Post('apply')
   @ApiBearerAuth('access-token')
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @ApiOperation({
     summary: 'Apply to become a tipster (verified email needed)',
   })
@@ -79,7 +79,7 @@ export class TipstersController {
   @Post('me/tips')
   @Roles('tipster')
   @ApiBearerAuth('access-token')
-  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
   @ApiOperation({ summary: 'Post a free tip (max 10 per UTC day)' })
   postTip(@CurrentUser() user: User, @Body() dto: TipsterTipDto) {
     return this.svc.postTip(user, dto);
@@ -95,7 +95,7 @@ export class TipstersController {
   @Patch('me/tips/:id')
   @Roles('tipster')
   @ApiBearerAuth('access-token')
-  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
   @ApiOperation({
     summary: 'Edit my pending tip (until 5 minutes before kickoff)',
   })
@@ -111,7 +111,7 @@ export class TipstersController {
   @Roles('tipster')
   @ApiBearerAuth('access-token')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
   @ApiOperation({
     summary: 'Delete my pending tip (until 5 minutes before kickoff)',
   })

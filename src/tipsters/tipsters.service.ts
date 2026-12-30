@@ -505,10 +505,12 @@ export class TipstersService {
     dto: TipsterTipInput,
   ): Promise<OwnTipView> {
     const profile = await this.requireActive(user);
-    const next = this.clean(dto);
     try {
       const saved = await this.dataSource.transaction(async (m) => {
+        // Lock check first, so a locked tip says "locked" rather than
+        // "kickoff too soon".
         const tip = await this.lockOwnTip(m, profile.id, id);
+        const next = this.clean(dto);
         await this.assertNoDuplicate(m, profile.id, next, tip.id);
         Object.assign(tip, next, { isVip: false });
         return m.getRepository(Tip).save(tip);
