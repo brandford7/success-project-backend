@@ -28,16 +28,27 @@ export class PlansSeedService implements OnModuleInit {
       {
         code: 'daily',
         name: 'Daily VIP',
-        priceMinor: 5000,
+        priceMinor: 3000,
         currency: 'GHS',
         interval: PlanInterval.DAY,
         intervalCount: 1,
         features: ['All VIP tips for 24 hours'],
       },
       {
+        // Stored as 7 days: the plan interval is a DB enum (day/month/year).
+        // The frontend shows it as "a week" (utils/planPeriod.ts).
+        code: 'weekly',
+        name: 'Weekly VIP',
+        priceMinor: 8000,
+        currency: 'GHS',
+        interval: PlanInterval.DAY,
+        intervalCount: 7,
+        features: ['All VIP tips for 7 days', 'Detailed match analysis'],
+      },
+      {
         code: 'monthly',
         name: 'Monthly VIP',
-        priceMinor: 50000,
+        priceMinor: 20000,
         currency: 'GHS',
         interval: PlanInterval.MONTH,
         intervalCount: 1,
@@ -51,7 +62,7 @@ export class PlansSeedService implements OnModuleInit {
       {
         code: 'quarterly',
         name: '3-Month VIP',
-        priceMinor: 100000,
+        priceMinor: 50000,
         currency: 'GHS',
         interval: PlanInterval.MONTH,
         intervalCount: 3,
@@ -60,7 +71,7 @@ export class PlansSeedService implements OnModuleInit {
       {
         code: 'semiannual',
         name: '6-Month VIP',
-        priceMinor: 200000,
+        priceMinor: 90000,
         currency: 'GHS',
         interval: PlanInterval.MONTH,
         intervalCount: 6,
@@ -69,7 +80,7 @@ export class PlansSeedService implements OnModuleInit {
       {
         code: 'annual',
         name: 'Annual VIP',
-        priceMinor: 400000,
+        priceMinor: 150000,
         currency: 'GHS',
         interval: PlanInterval.YEAR,
         intervalCount: 1,
