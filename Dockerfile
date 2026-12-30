@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
-# Production image for the NestJS API (DigitalOcean App Platform or a Droplet).
+# Production image for the NestJS API. Railway builds it automatically (see
+# RAILWAY_SETUP.md in the project root); it also runs anywhere Docker runs.
 # Build:  docker build -t success-api ./backend
 # Run:    docker run --env-file <prod env file> -p 8080:8080 success-api
 # No secrets are baked in: every value comes from the runtime environment.

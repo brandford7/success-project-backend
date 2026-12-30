@@ -1,6 +1,6 @@
 /**
- * Release-phase migration runner (DigitalOcean App Platform PRE_DEPLOY job,
- * or `npm run migration:deploy` on a Droplet). Runs from the compiled image:
+ * Release-phase migration runner (Railway "Pre-deploy Command", or
+ * `npm run migration:deploy` on any server). Runs from the compiled image:
  *
  *   node dist/database/scripts/predeploy-migrate.js
  *
@@ -9,7 +9,7 @@
  *    transaction (all or nothing) and exits 0.
  *  - LEGACY database (tables created by the old `synchronize`, no
  *    `typeorm_migrations` table): refuses to touch it and exits 3, which fails
- *    the job, so App Platform keeps the previous release running. Running
+ *    the pre-deploy step, so Railway keeps the previous release running. Running
  *    `InitialSchema` there would fail half-way at best. The one-time cutover
  *    is manual: BACKEND_CHANGES.md section 5 ("EXISTING database").
  */

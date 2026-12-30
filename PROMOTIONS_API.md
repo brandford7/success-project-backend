@@ -128,7 +128,7 @@ The raw affiliate URL is never sent to the browser.
 
 ## Visitor country and calling through the Nuxt server
 
-The API runs on `*.ondigitalocean.app`, **not** behind Cloudflare, so a `CF-IPCountry` header reaching it
+The API runs on Railway (`api.successsecretbet.com`, DNS-only), **not** behind the Cloudflare proxy, so a `CF-IPCountry` header reaching it
 directly could be set by anyone (and is absent for real browsers).
 
 - The API takes the visitor country **only** from `X-SSR-Client-Country`, and only when the same request has
