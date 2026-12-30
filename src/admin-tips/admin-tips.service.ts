@@ -58,7 +58,7 @@ export class AdminTipsService {
       this.dataSource.query<
         Array<{ name: string; uses: number; league: string | null }>
       >(
-        `WITH recent AS (SELECT match, league FROM tips ORDER BY "createdAt" DESC LIMIT 5000),
+        `WITH recent AS (SELECT match, league FROM tips WHERE "tipsterId" IS NULL ORDER BY "createdAt" DESC LIMIT 5000),
               t AS (SELECT btrim(x) AS team, league FROM recent,
                     unnest(regexp_split_to_array(match, ${TEAM_SPLIT_SQL}, 'i')) AS x)
          SELECT mode() WITHIN GROUP (ORDER BY team) AS name, count(*)::int AS uses,
@@ -72,7 +72,7 @@ export class AdminTipsService {
            SELECT l.name, CASE WHEN count(*) OVER (PARTITION BY lower(l.name)) = 1 THEN l.country END AS country,
                   l."usageCount" AS uses FROM leagues l
            UNION ALL
-           SELECT t.league, NULL, count(*)::int FROM tips t GROUP BY t.league
+           SELECT t.league, NULL, count(*)::int FROM tips t WHERE t."tipsterId" IS NULL GROUP BY t.league
          ) x GROUP BY name`,
       ),
       this.dataSource.query<
@@ -272,7 +272,7 @@ export class AdminTipsService {
         }>
       >(
         `WITH m AS (SELECT match, league, "createdAt" FROM tips
-                     WHERE ($1 = '' OR match ILIKE $2)
+                     WHERE "tipsterId" IS NULL AND ($1 = '' OR match ILIKE $2)
                      ORDER BY "createdAt" DESC LIMIT 2000),
               t AS (SELECT btrim(x) AS team, league, "createdAt" FROM m,
                     unnest(regexp_split_to_array(match, ${TEAM_SPLIT_SQL}, 'i')) AS x)
@@ -306,7 +306,7 @@ export class AdminTipsService {
       >(
         `WITH used AS (SELECT lower(league) AS k, mode() WITHIN GROUP (ORDER BY league) AS name,
                               count(*)::int AS uses, max("createdAt") AS last
-                         FROM tips WHERE ($1 = '' OR league ILIKE $2) GROUP BY lower(league)),
+                         FROM tips WHERE "tipsterId" IS NULL AND ($1 = '' OR league ILIKE $2) GROUP BY lower(league)),
               seeded AS (SELECT lower(name) AS k, min(name) AS name,
                                 CASE WHEN count(*) = 1 THEN min(country) END AS country
                            FROM leagues WHERE ($1 = '' OR name ILIKE $2) GROUP BY lower(name))
@@ -334,7 +334,7 @@ export class AdminTipsService {
         }>
       >(
         `WITH used AS (SELECT pick, category, count(*)::int AS uses, max("createdAt") AS last
-                         FROM tips WHERE ($1 = '' OR pick ILIKE $2) GROUP BY pick, category)
+                         FROM tips WHERE "tipsterId" IS NULL AND ($1 = '' OR pick ILIKE $2) GROUP BY pick, category)
          SELECT COALESCE(u.pick, p.name) AS value, COALESCE(u.category, p.category) AS category,
                 GREATEST(COALESCE(u.uses, 0), COALESCE(p."usageCount", 0)) AS uses,
                 u.last AS "lastUsedAt"

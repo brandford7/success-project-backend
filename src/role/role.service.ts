@@ -43,6 +43,7 @@ export class RolesService {
     const defaultRoles = [
       { name: 'user', description: 'Regular user role' },
       { name: 'admin', description: 'Administrator role' },
+      { name: 'tipster', description: 'Approved tipster: may post free tips' },
     ];
 
     for (const roleData of defaultRoles) {

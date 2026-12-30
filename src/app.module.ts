@@ -26,6 +26,7 @@ import { LeagueModule } from './league/league.module';
 import { PickModule } from './pick/pick.module';
 import { HealthModule } from './health/health.module';
 import { PromotionsModule } from './promotions/promotions.module';
+import { TipstersModule } from './tipsters/tipsters.module';
 
 import { THROTTLERS } from './common/throttler.config';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
@@ -120,6 +121,7 @@ import { RolesGuard } from './common/guards/roles.guard';
     PickModule,
     HealthModule,
     PromotionsModule,
+    TipstersModule,
   ],
 
   providers: [

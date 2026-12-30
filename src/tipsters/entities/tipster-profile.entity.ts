@@ -1,0 +1,103 @@
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  JoinColumn,
+  ManyToOne,
+  OneToOne,
+  PrimaryGeneratedColumn,
+  Unique,
+  UpdateDateColumn,
+} from 'typeorm';
+import { User } from '../../users/entities/user.entity';
+
+export enum TipsterStatus {
+  PENDING = 'pending',
+  ACTIVE = 'active',
+  REJECTED = 'rejected',
+  SUSPENDED = 'suspended',
+}
+
+/**
+ * A member who applied to post their own tips. Only `active` tipsters may post,
+ * and only their tips are public. Stage 1 is free tips only: nothing here
+ * handles money (`paidApprovedAt` is reserved for stage 2 and never set).
+ */
+@Entity('tipster_profiles')
+@Unique('UQ_tipster_profiles_user', ['userId'])
+@Unique('UQ_tipster_profiles_handle', ['handle'])
+@Index('IDX_tipster_profiles_status', ['status'])
+export class TipsterProfile {
+  @PrimaryGeneratedColumn('uuid', {
+    primaryKeyConstraintName: 'PK_tipster_profiles_id',
+  })
+  id!: string;
+
+  @Column({ type: 'uuid' })
+  userId!: string;
+
+  @OneToOne(() => User, { onDelete: 'CASCADE' })
+  @JoinColumn({
+    name: 'userId',
+    foreignKeyConstraintName: 'FK_tipster_profiles_user',
+  })
+  user?: User;
+
+  /** Public URL name: lowercase a-z 0-9 _ -, 3-24 characters. Fixed once approved. */
+  @Column({ type: 'varchar', length: 24 })
+  handle!: string;
+
+  @Column({ type: 'varchar', length: 40 })
+  displayName!: string;
+
+  @Column({ type: 'varchar', length: 400, default: '' })
+  bio!: string;
+
+  @Column({ type: 'text', array: true, default: () => "'{}'" })
+  leagues!: string[];
+
+  @Column({
+    type: 'enum',
+    enum: TipsterStatus,
+    enumName: 'tipster_profiles_status_enum',
+    default: TipsterStatus.PENDING,
+  })
+  status!: TipsterStatus;
+
+  @Column({ type: 'timestamptz', default: () => 'now()' })
+  appliedAt!: Date;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  reviewedAt!: Date | null;
+
+  @Column({ type: 'uuid', nullable: true })
+  reviewedById!: string | null;
+
+  @ManyToOne(() => User, { onDelete: 'SET NULL' })
+  @JoinColumn({
+    name: 'reviewedById',
+    foreignKeyConstraintName: 'FK_tipster_profiles_reviewer',
+  })
+  reviewedBy?: User | null;
+
+  /** First approval to post (kept through suspensions): "member since". */
+  @Column({ type: 'timestamptz', nullable: true })
+  approvedAt!: Date | null;
+
+  @Column({ type: 'varchar', length: 400, nullable: true })
+  rejectionReason!: string | null;
+
+  @Column({ type: 'varchar', length: 400, nullable: true })
+  suspendedReason!: string | null;
+
+  /** Stage 2 (paid tips): when an admin allowed charging. Never set in stage 1. */
+  @Column({ type: 'timestamptz', nullable: true })
+  paidApprovedAt!: Date | null;
+
+  @CreateDateColumn({ type: 'timestamptz' })
+  createdAt!: Date;
+
+  @UpdateDateColumn({ type: 'timestamptz' })
+  updatedAt!: Date;
+}

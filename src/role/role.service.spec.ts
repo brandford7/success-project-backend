@@ -25,7 +25,8 @@ describe('RolesService', () => {
       findOne: jest
         .fn()
         .mockResolvedValueOnce({ name: 'user' })
-        .mockResolvedValueOnce(null),
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ name: 'tipster' }),
       create: jest.fn((x) => x),
       save: jest.fn(),
     };

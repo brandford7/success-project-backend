@@ -8,15 +8,21 @@ import {
   IsString,
   MaxLength,
   IsIn,
+  IsBoolean,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { TipStatus } from '../entities/tip.entity';
+import { toBoolean } from '../../common/transformers';
 import { TIP_MARKETS, type TipMarket } from '../market-hubs';
 
 export const TIP_VIEWS = ['upcoming', 'results'] as const;
 export type TipView = (typeof TIP_VIEWS)[number];
 
 /** Where `search` looks: team names only (default) or team names and the league. */
+/** Admin only: house tips (default), tipster tips, or both. Ignored for everyone else. */
+export const TIP_SOURCES = ['house', 'tipster', 'all'] as const;
+export type TipSource = (typeof TIP_SOURCES)[number];
+
 export const TIP_SEARCH_IN = ['teams', 'teams_league'] as const;
 export type TipSearchIn = (typeof TIP_SEARCH_IN)[number];
 
@@ -104,4 +110,18 @@ export class QueryTipsDto {
   @IsOptional()
   @IsIn(TIP_MARKETS)
   market?: TipMarket;
+
+  /**
+   * Admin only (ignored for everyone else, who always get house tips):
+   * `tipster` = tipster tips, `all` = both. Default `house`.
+   */
+  @IsOptional()
+  @IsIn(TIP_SOURCES)
+  source?: TipSource;
+
+  /** Admin only: pending tips whose kickoff has passed (the settle queue). */
+  @IsOptional()
+  @Transform(toBoolean)
+  @IsBoolean()
+  needsResult?: boolean;
 }

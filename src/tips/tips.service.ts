@@ -45,6 +45,7 @@ const TIP_COLUMNS = [
   'tip.awayScore',
   'tip.isVip',
   'tip.publishAt',
+  'tip.tipsterId',
   'tip.createdAt',
   'tip.updatedAt',
 ];
@@ -80,6 +81,18 @@ export class TipsService {
   /** Public visibility rule for scheduled tips (query-time, so it is exact). */
   static readonly PUBLISHED_SQL =
     '(tip.publishAt IS NULL OR tip.publishAt <= now())';
+
+  /**
+   * House tips only (posted by admins). Tipster tips (tipsterId set) live on
+   * /tipsters and must never appear in house lists, facets, teasers, the house
+   * record, statistics or tip pages; admins can ask for them with ?source=.
+   */
+  static readonly HOUSE_SQL = 'tip.tipsterId IS NULL';
+
+  /** Tip-cache version (bumped by every tip write, including settlement). */
+  async cacheVersion(): Promise<number> {
+    return this.version();
+  }
 
   /** Bump the cache version (used by the admin fast-posting module too). */
   async invalidateCache(): Promise<void> {
@@ -162,6 +175,9 @@ export class TipsService {
 
     const { country, kickoffTime, ...rest } = dto;
     void country; // not a tips column
+    if (tip.tipsterId && rest.isVip) {
+      throw new BadRequestException('Tipster tips are always free');
+    }
     const previousStatus = tip.status;
     if (kickoffTime) {
       const next = new Date(kickoffTime);
@@ -265,6 +281,8 @@ export class TipsService {
         normaliseSearch(query.search),
         searchInFor(query),
         query.market ?? null,
+        sourceFor(query, this.seesScheduled(user)),
+        needsResultFor(query, this.seesScheduled(user)),
         page,
         limit,
       ],
@@ -291,6 +309,8 @@ export class TipsService {
         normaliseSearch(query.search),
         searchInFor(query),
         query.market ?? null,
+        sourceFor(query, this.seesScheduled(user)),
+        needsResultFor(query, this.seesScheduled(user)),
       ],
     )}`;
     let total = await this.cache.get<number>(countKey);
@@ -299,7 +319,17 @@ export class TipsService {
       await this.cache.set(countKey, total, 60_000);
     }
 
-    // No join: LIMIT/OFFSET applies directly (one cheap query for the page).
+    // No join for house lists: LIMIT/OFFSET applies directly (one cheap query
+    // for the page). Admin lists that include tipster tips join the profile
+    // (many-to-one, so LIMIT/OFFSET stays safe) to show whose tip it is.
+    if (sourceFor(query, this.seesScheduled(user)) !== 'house') {
+      qb.leftJoin('tip.tipster', 'tp').addSelect([
+        'tp.id',
+        'tp.handle',
+        'tp.displayName',
+        'tp.status',
+      ]);
+    }
     const dir = feedOrder(query);
     const rows = await qb
       .orderBy('tip.kickoffTime', dir)
@@ -329,6 +359,15 @@ export class TipsService {
     showScheduled = false,
   ): void {
     if (!showScheduled) qb.andWhere(TipsService.PUBLISHED_SQL);
+    // `showScheduled` is the admin flag: only admins may ask for tipster tips.
+    const source = sourceFor(query, showScheduled);
+    if (source === 'house') qb.andWhere(TipsService.HOUSE_SQL);
+    else if (source === 'tipster') qb.andWhere('tip.tipsterId IS NOT NULL');
+    if (needsResultFor(query, showScheduled)) {
+      qb.andWhere('tip.status = :needsStatus AND tip.kickoffTime <= now()', {
+        needsStatus: TipStatus.PENDING,
+      });
+    }
     const effectiveVip = entitled ? query.isVip : false;
     const statuses = statusesFor(query);
     if (statuses.length === 0) {
@@ -403,6 +442,8 @@ export class TipsService {
         normaliseSearch(query.search),
         searchInFor(query),
         query.market ?? null,
+        sourceFor(query, this.seesScheduled(user)),
+        needsResultFor(query, this.seesScheduled(user)),
       ],
     )}`;
     const hit = await this.cache.get<TipFacets>(key);
@@ -544,6 +585,7 @@ export class TipsService {
         'tip.status',
       ])
       .where('tip.isVip = true')
+      .andWhere(TipsService.HOUSE_SQL)
       .andWhere('tip.status = :pending', { pending: TipStatus.PENDING })
       .andWhere(TipsService.PUBLISHED_SQL)
       .andWhere('tip.kickoffTime >= :start AND tip.kickoffTime <= :end', {
@@ -591,6 +633,7 @@ export class TipsService {
     const scope = (qb: SelectQueryBuilder<Tip>) => {
       qb.where('tip.status IN (:...settled)', { settled: SETTLED });
       qb.andWhere(TipsService.PUBLISHED_SQL);
+      qb.andWhere(TipsService.HOUSE_SQL);
       if (effective === 'free') qb.andWhere('tip.isVip = false');
       return qb;
     };
@@ -638,6 +681,11 @@ export class TipsService {
       await this.cache.set(key, tip, 30_000);
     }
 
+    // Tipster tips have no house tip page: only admins can read them by id.
+    if (tip.tipsterId && !this.seesScheduled(user)) {
+      throw new NotFoundException(`Tip with ID "${id}" not found`);
+    }
+
     // Scheduled tips do not exist for non-admins until they are published.
     if (
       tip.publishAt &&
@@ -663,7 +711,8 @@ export class TipsService {
         },
       });
     }
-    return this.stripCreator(tip);
+    // a copy: the cached object must keep its internal fields (tipsterId)
+    return this.stripCreator({ ...tip } as Tip);
   }
 
   async getStatistics() {
@@ -677,6 +726,7 @@ export class TipsService {
       .select('tip.status', 'status')
       .addSelect('COUNT(*)::int', 'count')
       .where(TipsService.PUBLISHED_SQL)
+      .andWhere(TipsService.HOUSE_SQL)
       .groupBy('tip.status')
       .getRawMany<{ status: TipStatus; count: number }>();
 
@@ -723,6 +773,8 @@ export class TipsService {
       tip.createdBy = { id: tip.createdById } as User;
     }
     delete (tip as Partial<Tip>).createdById; // internal; response shape is unchanged
+    delete (tip as Partial<Tip>).tipsterId; // internal; admins get `tipster` when joined
+    if (!tip.tipster) delete (tip as Partial<Tip>).tipster;
     return tip;
   }
 
@@ -812,6 +864,19 @@ function statusesFor(query: QueryTipsDto): TipStatus[] {
         ? SETTLED
         : all;
   return query.status ? byView.filter((s) => s === query.status) : byView;
+}
+
+/** Which tips a list covers: house for everyone; admins may ask for tipster or all. */
+function sourceFor(
+  query: QueryTipsDto,
+  admin: boolean,
+): 'house' | 'tipster' | 'all' {
+  return admin && query.source ? query.source : 'house';
+}
+
+/** Admin queue filter: pending tips whose kickoff has passed. */
+function needsResultFor(query: QueryTipsDto, admin: boolean): boolean {
+  return admin && query.needsResult === true;
 }
 
 /** Results read newest first; everything else soonest first. */
