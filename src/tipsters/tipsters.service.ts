@@ -1143,13 +1143,18 @@ export class TipstersService {
       status: TipStatus.VOID,
       resultNotes: `${STRIKE_NOTE} ${why}`.slice(0, 500),
     });
-    const [row] = await this.dataSource.query<Array<{ strikes: number }>>(
+    // TypeORM returns [rows, affectedCount] for an UPDATE ... RETURNING on Postgres
+    const res = await this.dataSource.query<unknown[]>(
       `UPDATE tipster_profiles
           SET strikes = strikes + 1, "lastStrikeReason" = $2, "lastStrikeAt" = now(), "updatedAt" = now()
         WHERE id = $1
         RETURNING strikes`,
       [tip.tipsterId, why.slice(0, 400)],
     );
+    const rows = (Array.isArray(res[0]) ? res[0] : res) as Array<{
+      strikes: number;
+    }>;
+    const row = rows[0];
     await this.invalidate(true);
     const strikes = Number(row?.strikes ?? 0);
     return {

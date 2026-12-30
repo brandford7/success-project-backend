@@ -795,7 +795,7 @@ describe('TipstersService: strikes (H1 d)', () => {
   it('voids through the settle path and records a strike', async () => {
     const { svc, tips, tipsService, dataSource } = setup();
     tips.findOne = jest.fn().mockResolvedValue(tipRow());
-    dataSource.query.mockResolvedValueOnce([{ strikes: 1 }]);
+    dataSource.query.mockResolvedValueOnce([[{ strikes: 1 }], 1]); // pg UPDATE ... RETURNING shape
     const r = await svc.strike(admin, TID, 'Kicked off at 15:00, posted 15:20');
     expect(tipsService.updateStatus).toHaveBeenCalledWith(TID, {
       status: TipStatus.VOID,
