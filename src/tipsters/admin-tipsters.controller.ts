@@ -14,7 +14,7 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { User } from '../users/entities/user.entity';
 import { TipstersService } from './tipsters.service';
-import { AdminTipstersQueryDto, ReasonDto } from './tipsters.dto';
+import { AdminTipstersQueryDto, ReasonDto, StrikeDto } from './tipsters.dto';
 
 /**
  * Tipster review (global JwtAuthGuard + RolesGuard). @Roles('admin') on the
@@ -96,5 +96,42 @@ export class AdminTipstersController {
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
     return this.svc.reinstate(admin, id);
+  }
+
+  @Post(':id/name/approve')
+  @Roles('admin')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: '[admin] Approve a requested display-name change' })
+  approveName(
+    @CurrentUser() admin: User,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.svc.reviewName(admin, id, true);
+  }
+
+  @Post(':id/name/reject')
+  @Roles('admin')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: '[admin] Reject a requested display-name change' })
+  rejectName(
+    @CurrentUser() admin: User,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
+    return this.svc.reviewName(admin, id, false);
+  }
+
+  @Post('tips/:tipId/strike')
+  @Roles('admin')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      '[admin] Void a tipster tip as posted after kick-off / wrong fixture and record a strike',
+  })
+  strike(
+    @CurrentUser() admin: User,
+    @Param('tipId', new ParseUUIDPipe()) tipId: string,
+    @Body() dto: StrikeDto,
+  ) {
+    return this.svc.strike(admin, tipId, dto.reason);
   }
 }

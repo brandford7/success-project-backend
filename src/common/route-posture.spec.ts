@@ -140,21 +140,25 @@ describe('route posture', () => {
     const admin = all.filter((r) =>
       r.id.startsWith('AdminTipstersController.'),
     );
-    expect(admin.length).toBe(6);
+    expect(admin.length).toBe(9);
     for (const r of admin) {
       expect(r.isPublic).toBe(false);
       expect(r.roles).toContain('admin');
     }
   });
 
-  it('tipster routes: only the list and profile are public; posting needs the tipster role', () => {
+  it('tipster routes: only the list, profile and sitemap are public; posting needs the tipster role', () => {
     const t = all.filter((r) => r.id.startsWith('TipstersController.'));
     expect(
       t
         .filter((r) => r.isPublic)
         .map((r) => r.id)
         .sort(),
-    ).toEqual(['TipstersController.list', 'TipstersController.profile']);
+    ).toEqual([
+      'TipstersController.list',
+      'TipstersController.profile',
+      'TipstersController.sitemap',
+    ]);
     for (const id of ['postTip', 'updateTip', 'deleteTip']) {
       const r = t.find((x) => x.id === `TipstersController.${id}`)!;
       expect(r.isPublic).toBe(false);
@@ -196,6 +200,7 @@ describe('route posture', () => {
         'TipsController.teasers',
         'TipstersController.list',
         'TipstersController.profile',
+        'TipstersController.sitemap',
       ].sort(),
     );
   });

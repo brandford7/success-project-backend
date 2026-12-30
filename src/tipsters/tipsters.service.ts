@@ -17,6 +17,8 @@ import {
   TipsterProfile,
   TipsterStatus,
 } from './entities/tipster-profile.entity';
+import { TipsterTipEdit } from './entities/tipster-tip-edit.entity';
+import { TipsterProfileEdit } from './entities/tipster-profile-edit.entity';
 import {
   DAILY_TIP_CAP,
   RANKED_MIN_SETTLED,
@@ -28,6 +30,7 @@ import {
   bannedMessage,
   bannedPhrase,
   bioProblem,
+  checkTipsterEdit,
   checkTipsterTip,
   cleanLeagues,
   displayNameProblem,
@@ -36,6 +39,7 @@ import {
   leaguesProblem,
   lockTime,
   utcDayStart,
+  type TipsterTipEdit as TipsterTipEditInput,
   type TipsterTipInput,
 } from './tipster-rules';
 import {
@@ -65,6 +69,10 @@ export interface TipsterTipView {
   awayScore: number | null;
   resultNotes: string | null;
   isVip: false;
+  /** When the tip was posted (server time): compare with the real kickoff. */
+  postedAt: Date;
+  /** Last edit by the tipster (pick, odds or reasoning), or null. */
+  editedAt: Date | null;
 }
 
 /** The tipster's own view of a tip: when it locks. */
@@ -104,7 +112,18 @@ const TIP_FIELDS = [
   'homeScore',
   'awayScore',
   'resultNotes',
+  'createdAt',
 ] as const;
+
+/** Unique per call in practice: milliseconds x 1000 + random 0-999 (stays below 2^53). */
+const newGeneration = () =>
+  Date.now() * 1000 + Math.floor(Math.random() * 1000);
+/** Explicit, long life for the generation key (never 0 = the store's default ttl). */
+const VERSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** resultNotes prefix of a tip voided with a strike (also how a repeat strike is refused). */
+export const STRIKE_NOTE = 'Voided: posted after kick-off or wrong fixture.';
+export const STRIKES_WARN_AT = 3;
 
 const SETTLED = [TipStatus.WON, TipStatus.LOST, TipStatus.VOID];
 
@@ -112,7 +131,9 @@ function pageMeta(total: number, page: number, limit: number) {
   return { total, page, limit, totalPages: Math.ceil(total / limit) };
 }
 
-function toTipView(t: Pick<Tip, (typeof TIP_FIELDS)[number]>): TipsterTipView {
+type TipRow = Pick<Tip, (typeof TIP_FIELDS)[number]>;
+
+function toTipView(t: TipRow, editedAt: Date | null = null): TipsterTipView {
   return {
     id: t.id,
     match: t.match,
@@ -127,15 +148,18 @@ function toTipView(t: Pick<Tip, (typeof TIP_FIELDS)[number]>): TipsterTipView {
     awayScore: t.awayScore ?? null,
     resultNotes: t.resultNotes ?? null,
     isVip: false,
+    postedAt: t.createdAt,
+    editedAt,
   };
 }
 
 function toOwnTipView(
-  t: Pick<Tip, (typeof TIP_FIELDS)[number]>,
+  t: TipRow,
   now = new Date(),
+  editedAt: Date | null = null,
 ): OwnTipView {
   return {
-    ...toTipView(t),
+    ...toTipView(t, editedAt),
     locksAt: lockTime(t.kickoffTime),
     locked: t.status !== TipStatus.PENDING || isLocked(t.kickoffTime, now),
   };
@@ -157,6 +181,7 @@ function toOwnProfile(p: TipsterProfile) {
     id: p.id,
     handle: p.handle,
     displayName: p.displayName,
+    pendingDisplayName: p.pendingDisplayName ?? null,
     bio: p.bio ?? '',
     leagues: p.leagues ?? [],
     status: p.status,
@@ -195,17 +220,52 @@ export class TipstersService {
   // admin settlement) and the tipster version (profile and tipster-tip writes)
   // ===========================================================================
 
+  /**
+   * Current tipster cache generation. Never a small counter with ttl 0: with the
+   * in-memory store ttl 0 means "store default" (30 s), so the counter expired,
+   * fell back to 0 and old entries were served again. A missing key starts a NEW
+   * generation (a timestamp), so stale keys can never be matched again.
+   */
+  async cacheVersion(): Promise<number> {
+    const v = await this.cache.get<number>(TIPSTERS_VERSION_KEY);
+    if (typeof v === 'number') return v;
+    const fresh = newGeneration();
+    await this.cache.set(TIPSTERS_VERSION_KEY, fresh, VERSION_TTL_MS);
+    return fresh;
+  }
+
   private async cacheKey(...parts: unknown[]): Promise<string> {
     const [tv, sv] = await Promise.all([
       this.tipsService.cacheVersion(),
-      this.cache.get<number>(TIPSTERS_VERSION_KEY),
+      this.cacheVersion(),
     ]);
-    return `tipsters:${tv}:${sv ?? 0}:${JSON.stringify(parts)}`;
+    return `tipsters:${tv}:${sv}:${JSON.stringify(parts)}`;
   }
 
-  private async invalidate(): Promise<void> {
-    const v = (await this.cache.get<number>(TIPSTERS_VERSION_KEY)) ?? 0;
-    await this.cache.set(TIPSTERS_VERSION_KEY, v + 1, 0);
+  /** Move to a new tipster generation; tip writes also move the tips generation (admin lists of tipster tips). */
+  private async invalidate(tips = false): Promise<void> {
+    const prev = (await this.cache.get<number>(TIPSTERS_VERSION_KEY)) ?? 0;
+    await this.cache.set(
+      TIPSTERS_VERSION_KEY,
+      Math.max(newGeneration(), prev + 1),
+      VERSION_TTL_MS,
+    );
+    if (tips) await this.tipsService.invalidateCache();
+  }
+
+  /** Latest tipster edit per tip id. */
+  private async lastEdits(
+    ids: string[],
+    m: EntityManager = this.dataSource.manager,
+  ): Promise<Map<string, Date>> {
+    const out = new Map<string, Date>();
+    if (!ids.length) return out;
+    const rows = await m.query<Array<{ tipId: string; at: Date }>>(
+      `SELECT "tipId", max("editedAt") AS at FROM tipster_tip_edits WHERE "tipId" = ANY($1::uuid[]) GROUP BY "tipId"`,
+      [ids],
+    );
+    for (const r of rows) out.set(r.tipId, new Date(r.at));
+    return out;
   }
 
   // ===========================================================================
@@ -359,8 +419,54 @@ export class TipstersService {
       bio: fields.bio,
       leagues: fields.leagues,
     });
+    // After approval: a new display name waits for admin review (the public
+    // keeps the old one); bio and league edits go live and are logged.
+    const log: Array<Partial<TipsterProfileEdit>> = [];
+    if (p.approvedAt) {
+      if (fields.displayName !== undefined) {
+        const name = fields.displayName;
+        delete fields.displayName;
+        if (name === p.displayName) {
+          fields.pendingDisplayName = null;
+        } else if (name !== p.pendingDisplayName) {
+          fields.pendingDisplayName = name;
+          log.push({
+            field: 'displayName',
+            action: 'requested',
+            oldValue: p.displayName,
+            newValue: name,
+          });
+        }
+      }
+      if (fields.bio !== undefined && fields.bio !== (p.bio ?? ''))
+        log.push({
+          field: 'bio',
+          action: 'live',
+          oldValue: p.bio ?? '',
+          newValue: fields.bio,
+        });
+      if (
+        fields.leagues !== undefined &&
+        fields.leagues.join('|') !== (p.leagues ?? []).join('|')
+      )
+        log.push({
+          field: 'leagues',
+          action: 'live',
+          oldValue: (p.leagues ?? []).join(', '),
+          newValue: fields.leagues.join(', '),
+        });
+    }
     try {
-      const saved = await this.profiles.save(Object.assign(p, fields));
+      const saved = await this.dataSource.transaction(async (m) => {
+        const out = await m
+          .getRepository(TipsterProfile)
+          .save(Object.assign(p, fields));
+        if (log.length)
+          await m
+            .getRepository(TipsterProfileEdit)
+            .insert(log.map((l) => ({ ...l, profileId: p.id })));
+        return out;
+      });
       await this.invalidate();
       return { profile: toOwnProfile(saved) };
     } catch (e) {
@@ -378,11 +484,21 @@ export class TipstersService {
     m: EntityManager,
     tipsterId: string,
   ): Promise<number> {
+    // every post counts, including tips deleted afterwards
     const [row] = await m.query<Array<{ n: number }>>(
-      `SELECT count(*)::int AS n FROM tips WHERE "tipsterId" = $1 AND "createdAt" >= $2`,
+      `SELECT count AS n FROM tipster_daily_posts WHERE "tipsterId" = $1 AND day = ($2::timestamptz AT TIME ZONE 'UTC')::date`,
       [tipsterId, utcDayStart()],
     );
     return Number(row?.n ?? 0);
+  }
+
+  private async countPost(m: EntityManager, tipsterId: string): Promise<void> {
+    await m.query(
+      `INSERT INTO tipster_daily_posts ("tipsterId", day, count)
+       VALUES ($1, ($2::timestamptz AT TIME ZONE 'UTC')::date, 1)
+       ON CONFLICT ("tipsterId", day) DO UPDATE SET count = tipster_daily_posts.count + 1`,
+      [tipsterId, utcDayStart()],
+    );
   }
 
   private async assertNoDuplicate(
@@ -426,6 +542,7 @@ export class TipstersService {
           );
         }
         await this.assertNoDuplicate(m, profile.id, tip);
+        await this.countPost(m, profile.id);
         const repo = m.getRepository(Tip);
         return repo.save(
           repo.create({
@@ -438,7 +555,7 @@ export class TipstersService {
           }),
         );
       });
-      await this.invalidate();
+      await this.invalidate(true);
       return toOwnTipView(saved);
     } catch (e) {
       if (isUniqueViolation(e, 'UQ_tips_tipster_dup'))
@@ -471,10 +588,13 @@ export class TipstersService {
         .getManyAndCount(),
     ]);
     const now = new Date();
+    const edits = await this.lastEdits(
+      [...upcoming, ...settled].map((t) => t.id),
+    );
     return {
-      upcoming: upcoming.map((t) => toOwnTipView(t, now)),
+      upcoming: upcoming.map((t) => toOwnTipView(t, now, edits.get(t.id))),
       settled: {
-        data: settled.map((t) => toOwnTipView(t, now)),
+        data: settled.map((t) => toOwnTipView(t, now, edits.get(t.id))),
         meta: pageMeta(total, page, limit),
       },
     };
@@ -499,24 +619,62 @@ export class TipstersService {
     return tip;
   }
 
+  /**
+   * Only pick (same market), odds and reasoning can change, until the lock.
+   * Match, league, kickoff and market are fixed once posted (sending them back
+   * unchanged is fine). Every change is logged in tipster_tip_edits.
+   */
   async updateTip(
     user: User,
     id: string,
-    dto: TipsterTipInput,
+    dto: Partial<TipsterTipInput> & TipsterTipEditInput,
   ): Promise<OwnTipView> {
     const profile = await this.requireActive(user);
     try {
-      const saved = await this.dataSource.transaction(async (m) => {
-        // Lock check first, so a locked tip says "locked" rather than
-        // "kickoff too soon".
-        const tip = await this.lockOwnTip(m, profile.id, id);
-        const next = this.clean(dto);
-        await this.assertNoDuplicate(m, profile.id, next, tip.id);
-        Object.assign(tip, next, { isVip: false });
-        return m.getRepository(Tip).save(tip);
-      });
-      await this.invalidate();
-      return toOwnTipView(saved);
+      const { saved, editedAt } = await this.dataSource.transaction(
+        async (m) => {
+          // lock check first, so a locked tip says "locked"
+          const tip = await this.lockOwnTip(m, profile.id, id);
+          this.assertFixedFields(tip, dto);
+          const r = checkTipsterEdit(
+            {
+              category: tip.category,
+              pick: tip.pick,
+              odds: Number(tip.odds),
+              reasoning: tip.reasoning ?? null,
+            },
+            { pick: dto.pick, odds: dto.odds, reasoning: dto.reasoning },
+          );
+          if ('problem' in r) throw new BadRequestException(r.problem);
+          if (!Object.keys(r.changes).length) {
+            const last = await this.lastEdits([tip.id], m);
+            return { saved: tip, editedAt: last.get(tip.id) ?? null };
+          }
+          if (r.changes.pick)
+            await this.assertNoDuplicate(
+              m,
+              profile.id,
+              {
+                match: tip.match,
+                pick: r.next.pick,
+                kickoffTime: tip.kickoffTime,
+              },
+              tip.id,
+            );
+          Object.assign(tip, r.next, { isVip: false });
+          const out = await m.getRepository(Tip).save(tip);
+          const edit = await m.getRepository(TipsterTipEdit).save(
+            m.getRepository(TipsterTipEdit).create({
+              tipId: tip.id,
+              tipsterId: profile.id,
+              changes: r.changes,
+            }),
+          );
+          return { saved: out, editedAt: edit.editedAt };
+        },
+      );
+      await this.invalidate(true);
+      return toOwnTipView(saved, new Date(), editedAt);
     } catch (e) {
       if (isUniqueViolation(e, 'UQ_tips_tipster_dup'))
         throw new ConflictException(
@@ -526,13 +684,37 @@ export class TipstersService {
     }
   }
 
+  /** Match, league, kickoff and market cannot change after posting. */
+  private assertFixedFields(tip: Tip, dto: Partial<TipsterTipInput>): void {
+    const norm = (v: string) => v.trim().replace(/\s+/g, ' ').toLowerCase();
+    const changed: string[] = [];
+    if (dto.match !== undefined && norm(dto.match) !== norm(tip.match))
+      changed.push('match');
+    if (dto.league !== undefined && norm(dto.league) !== norm(tip.league))
+      changed.push('league');
+    if (
+      dto.kickoffTime !== undefined &&
+      new Date(dto.kickoffTime).getTime() !==
+        new Date(tip.kickoffTime).getTime()
+    )
+      changed.push('kickoff');
+    if (dto.category !== undefined) {
+      const c = norm(dto.category);
+      if (c !== norm(tip.category)) changed.push('market');
+    }
+    if (changed.length)
+      throw new BadRequestException(
+        `The ${changed.join(', ')} cannot change after posting: only the pick, odds and reasoning can. Delete the tip and post it again if the fixture is wrong`,
+      );
+  }
+
   async deleteTip(user: User, id: string): Promise<void> {
     const profile = await this.requireActive(user);
     await this.dataSource.transaction(async (m) => {
       const tip = await this.lockOwnTip(m, profile.id, id);
       await m.getRepository(Tip).delete({ id: tip.id });
     });
-    await this.invalidate();
+    await this.invalidate(true);
   }
 
   // ===========================================================================
@@ -695,12 +877,15 @@ export class TipstersService {
         .take(limit)
         .getManyAndCount(),
     ]);
+    const edits = await this.lastEdits(
+      [...upcoming, ...history].map((t) => t.id),
+    );
     const result = {
       tipster: toPublic(p),
       stats,
-      upcoming: upcoming.map(toTipView),
+      upcoming: upcoming.map((t) => toTipView(t, edits.get(t.id) ?? null)),
       history: {
-        data: history.map(toTipView),
+        data: history.map((t) => toTipView(t, edits.get(t.id) ?? null)),
         meta: pageMeta(total, page, limit),
       },
     };
@@ -718,7 +903,7 @@ export class TipstersService {
     const status = q.status ?? null;
     const [rows, counts] = await Promise.all([
       this.dataSource.query<Array<Record<string, unknown>>>(
-        `SELECT tp.id, tp.handle, tp."displayName", tp.bio, tp.leagues, tp.status,
+        `SELECT tp.id, tp.handle, tp."displayName", tp."pendingDisplayName", tp.strikes, tp.bio, tp.leagues, tp.status,
                 tp."appliedAt", tp."reviewedAt", tp."approvedAt", tp."rejectionReason",
                 tp."suspendedReason", tp."userId", u.email, u."emailVerifiedAt",
                 count(t.id)::int AS "tipCount",
@@ -758,7 +943,7 @@ export class TipstersService {
   async adminGet(id: string) {
     const p = await this.profiles.findOne({ where: { id } });
     if (!p) throw new NotFoundException('Tipster not found');
-    const [user, stats, recent] = await Promise.all([
+    const [user, stats, recent, profileEdits] = await Promise.all([
       this.dataSource.query<
         Array<{
           email: string | null;
@@ -776,16 +961,35 @@ export class TipstersService {
         order: { kickoffTime: 'DESC', id: 'DESC' },
         take: 20,
       }),
+      this.dataSource.getRepository(TipsterProfileEdit).find({
+        where: { profileId: p.id },
+        order: { editedAt: 'DESC' },
+        take: 30,
+      }),
     ]);
+    const edits = await this.lastEdits(recent.map((t) => t.id));
     return {
       profile: {
         ...toOwnProfile(p),
         userId: p.userId,
         reviewedById: p.reviewedById,
+        strikes: p.strikes ?? 0,
+        lastStrikeReason: p.lastStrikeReason ?? null,
+        lastStrikeAt: p.lastStrikeAt ?? null,
+        considerSuspending: (p.strikes ?? 0) >= STRIKES_WARN_AT,
       },
       user: user[0] ?? null,
       stats,
-      recentTips: recent.map((t) => toOwnTipView(t)),
+      recentTips: recent.map((t) =>
+        toOwnTipView(t, new Date(), edits.get(t.id) ?? null),
+      ),
+      profileEdits: profileEdits.map((e) => ({
+        field: e.field,
+        action: e.action,
+        oldValue: e.oldValue,
+        newValue: e.newValue,
+        editedAt: e.editedAt,
+      })),
     };
   }
 
@@ -885,5 +1089,99 @@ export class TipstersService {
       () => ({ suspendedReason: null }),
       'grant',
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // display-name review, strikes, sitemap
+  // ---------------------------------------------------------------------------
+
+  /** Approve or reject a tipster's requested display name. */
+  async reviewName(admin: User, id: string, approve: boolean) {
+    const saved = await this.dataSource.transaction(async (m) => {
+      const repo = m.getRepository(TipsterProfile);
+      const p = await repo.findOne({
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!p) throw new NotFoundException('Tipster not found');
+      if (!p.pendingDisplayName)
+        throw new ConflictException('There is no name change to review');
+      const requested = p.pendingDisplayName;
+      await m.getRepository(TipsterProfileEdit).insert({
+        profileId: p.id,
+        field: 'displayName',
+        action: approve ? 'approved' : 'rejected',
+        oldValue: p.displayName,
+        newValue: requested,
+      });
+      if (approve) p.displayName = requested;
+      p.pendingDisplayName = null;
+      p.reviewedAt = new Date();
+      p.reviewedById = admin.id;
+      return repo.save(p);
+    });
+    await this.invalidate();
+    return { profile: { ...toOwnProfile(saved), userId: saved.userId } };
+  }
+
+  /**
+   * Void a tipster tip as posted after kick-off or for a wrong fixture (through
+   * the normal settle path) and record a strike on the tipster. No automatic
+   * suspension: from 3 strikes the admin drawer suggests it.
+   */
+  async strike(admin: User, tipId: string, reason: string) {
+    const tip = await this.tips.findOne({
+      where: { id: tipId },
+      select: ['id', 'tipsterId', 'status', 'resultNotes'],
+    });
+    if (!tip || !tip.tipsterId)
+      throw new NotFoundException('Tipster tip not found');
+    if (tip.resultNotes?.startsWith(STRIKE_NOTE))
+      throw new ConflictException('This tip already has a strike');
+    const why = reason.trim();
+    await this.tipsService.updateStatus(tip.id, {
+      status: TipStatus.VOID,
+      resultNotes: `${STRIKE_NOTE} ${why}`.slice(0, 500),
+    });
+    const [row] = await this.dataSource.query<Array<{ strikes: number }>>(
+      `UPDATE tipster_profiles
+          SET strikes = strikes + 1, "lastStrikeReason" = $2, "lastStrikeAt" = now(), "updatedAt" = now()
+        WHERE id = $1
+        RETURNING strikes`,
+      [tip.tipsterId, why.slice(0, 400)],
+    );
+    await this.invalidate(true);
+    const strikes = Number(row?.strikes ?? 0);
+    return {
+      tipId: tip.id,
+      status: TipStatus.VOID,
+      strikes,
+      considerSuspending: strikes >= STRIKES_WARN_AT,
+    };
+  }
+
+  /** Active tipsters for the sitemap: handle and the last change (profile, tip or settlement). */
+  async sitemap(): Promise<Array<{ handle: string; lastmod: string }>> {
+    const key = await this.cacheKey('sitemap');
+    const hit =
+      await this.cache.get<Array<{ handle: string; lastmod: string }>>(key);
+    if (hit) return hit;
+    const rows = await this.dataSource.query<
+      Array<{ handle: string; lastmod: Date }>
+    >(
+      `SELECT tp.handle, GREATEST(tp."updatedAt", COALESCE(max(t."updatedAt"), tp."updatedAt")) AS lastmod
+         FROM tipster_profiles tp
+         LEFT JOIN tips t ON t."tipsterId" = tp.id
+        WHERE tp.status = 'active'
+        GROUP BY tp.id
+        ORDER BY tp.handle
+        LIMIT 5000`,
+    );
+    const out = rows.map((r) => ({
+      handle: r.handle,
+      lastmod: new Date(r.lastmod).toISOString(),
+    }));
+    await this.cache.set(key, out, TIPSTERS_CACHE_TTL_MS);
+    return out;
   }
 }

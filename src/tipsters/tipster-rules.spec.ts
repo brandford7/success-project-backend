@@ -1,6 +1,9 @@
 import {
   bannedPhrase,
+  checkTipsterEdit,
   checkTipsterTip,
+  contactProblem,
+  hasZone,
   cleanLeagues,
   displayNameProblem,
   handleProblem,
@@ -62,7 +65,7 @@ describe('banned wording', () => {
 describe('handle', () => {
   it('accepts lowercase slugs of 3-24 chars', () => {
     expect(handleProblem('kofi_tips')).toBeNull();
-    expect(handleProblem('a-1')).toBeNull();
+    expect(handleProblem('a-12')).toBeNull();
     expect(handleProblem('x'.repeat(24))).toBeNull();
   });
   it.each([
@@ -120,16 +123,17 @@ describe('lock window', () => {
     expect(kickoffProblem(inMin(6), NOW)).toBeNull();
     expect(kickoffProblem(inMin(14 * 24 * 60), NOW)).toBeNull();
     expect(kickoffProblem(inMin(14 * 24 * 60 + 1), NOW)).toMatch(/14 days/);
-    expect(kickoffProblem('not a date', NOW)).toMatch(/valid/);
+    expect(kickoffProblem('not a date', NOW)).toMatch(/valid|time zone/);
   });
 });
 
 describe('odds and markets', () => {
-  it('odds 1.10 to 20.00, 2 decimals', () => {
+  it('odds 1.10 to 10.00 for tipsters, 2 decimals', () => {
     expect(oddsProblem(1.1)).toBeNull();
-    expect(oddsProblem(20)).toBeNull();
+    expect(oddsProblem(10)).toBeNull();
     expect(oddsProblem(1.09)).toMatch(/between/);
-    expect(oddsProblem(20.01)).toMatch(/between/);
+    expect(oddsProblem(10.01)).toMatch(/between 1.10 and 10.00/);
+    expect(oddsProblem(20)).toMatch(/between/);
     expect(oddsProblem(1.555)).toMatch(/2 decimal/);
     expect(oddsProblem('abc')).toMatch(/number/);
   });
@@ -219,4 +223,223 @@ it('utcDayStart is 00:00 UTC of the same UTC day', () => {
   expect(utcDayStart(new Date('2027-03-10T23:59:00Z')).toISOString()).toBe(
     '2027-03-10T00:00:00.000Z',
   );
+});
+
+describe('banned wording: disguised (L1)', () => {
+  it.each([
+    'sure\u200Bwin', // zero-width space
+    'su\u200Dre w\uFEFFin',
+    'ѕurе win', // Cyrillic look-alikes
+    'guаrаnteed', // Cyrillic а
+    '5ur3 w1n', // leetspeak
+    'gu4r4nt33d',
+    'r1sk fr33',
+    's.u.r.e w.i.n',
+    's u r e   w i n',
+    'g-u-a-r-a-n-t-e-e-d',
+    'sure.win',
+    'Ｓｕｒｅ Ｗｉｎ', // full-width (NFKC)
+    'sure bet of the week',
+    'my BANKER today',
+    'Lock of the day',
+    "can't lose",
+    'cant lose',
+    'you cannot lose',
+    'zero risk',
+    'certain win',
+    'one hundred percent',
+    '100 pct',
+    'fixed game',
+    'fixed games weekly',
+    'guarantees',
+    'guaranty',
+    '100%',
+  ])('rejects "%s"', (text) => {
+    expect(bannedPhrase(text)).not.toBeNull();
+  });
+
+  it.each([
+    'Make sure wingers track back', // "sure win" only as whole words
+    'Leisure winners',
+    'Club Guaraní (Paraguay)',
+    'Over 2.5 goals at 1.85',
+    'Both teams scored 3-1 2-0 1-1 4-2 in the last four',
+    'Arsenal 1 0 Chelsea last time',
+    'A.C. Milan vs Inter',
+  ])('allows "%s"', (text) => {
+    expect(bannedPhrase(text)).toBeNull();
+  });
+});
+
+describe('contact details (M2)', () => {
+  it.each([
+    'see https://example.org',
+    'www.mytips.com',
+    'mytips.com for more',
+    'mytips[dot]net',
+    'join t.me/kofitips',
+    'Telegram: kofitips',
+    'WhatsApp me',
+    'wa.me/233241234567',
+    'follow @kofi_tips',
+    'kofi@example.com',
+    'call +233 24 123 4567',
+    'call 024-123-4567',
+    '0241234567',
+  ])('refuses "%s"', (text) => {
+    expect(contactProblem(text)).not.toBeNull();
+  });
+
+  it.each([
+    'Arsenal vs Chelsea',
+    'Odds 1.85, 2.10 and 3.40 across books',
+    'Scores 3-1 2-0 1-1 4-2 in a row',
+    'Dreams F.C. vs Medeama S.C.',
+    '1. FC Köln vs Mainz',
+    'Kickoff 20:45, they won 4 of 6',
+    'Arsenal @ home',
+  ])('allows "%s"', (text) => {
+    expect(contactProblem(text)).toBeNull();
+  });
+
+  it('is checked on match, league and reasoning of a tip', () => {
+    expect(
+      checkTipsterTip({ ...base, reasoning: 'More on t.me/abc' }, NOW),
+    ).toEqual({ problem: expect.stringMatching(/contact/) });
+    expect(checkTipsterTip({ ...base, league: 'www.league.com' }, NOW)).toEqual(
+      { problem: expect.stringMatching(/contact/) },
+    );
+  });
+});
+
+describe('brand, staff and reserved names (M2, M3, L2)', () => {
+  it.each([
+    'Success Secrets Bet',
+    'success secret bet tips',
+    'SuccessSecretBet',
+    '5ucce55 5ecret5 bet',
+    'SSB Official',
+    'Kofi (Admin)',
+    'Site Moderator',
+    'Official Tips',
+    'SSB tips',
+    'Support Desk',
+    'Verified Kofi',
+  ])('display name "%s" refused', (name) => {
+    expect(displayNameProblem(name)).not.toBeNull();
+  });
+
+  it.each(['Kofi Mensah', 'Amara O.', 'Team Kofi', 'Rāvi K'])(
+    'display name "%s" allowed',
+    (name) => {
+      expect(displayNameProblem(name)).toBeNull();
+    },
+  );
+
+  it('display name needs 2 visible letters or digits', () => {
+    expect(displayNameProblem('\u200B\u200B\u200B')).toMatch(
+      /2 letters|characters/,
+    );
+    expect(displayNameProblem('..')).toMatch(/2 letters/);
+    expect(displayNameProblem('K\u200B.')).toMatch(/2 letters/);
+    expect(displayNameProblem('Jo')).toBeNull();
+  });
+
+  it.each([
+    'kofi_admin',
+    'the-moderator',
+    'official-kofi',
+    'support24',
+    'ssb_kofi',
+    'ssbtips',
+    'staff-picks',
+    'teamkofi',
+    'successsecrets_fan',
+    'helpdesk',
+    'verified_tips',
+    'kofi_mod',
+    'mod-kofi',
+    'adm1n_kofi', // leetspeak
+  ])('handle "%s" reserved', (h) => {
+    expect(handleProblem(h)).toMatch(/reserved/);
+  });
+
+  it.each(['kofi_tips', 'modest_picks', 'amara-o', 'modric_fan'])(
+    'handle "%s" allowed',
+    (h) => {
+      expect(handleProblem(h)).toBeNull();
+    },
+  );
+
+  it('handle needs 3 letters or digits', () => {
+    expect(handleProblem('___')).toMatch(/3 letters/);
+    expect(handleProblem('a-1')).toMatch(/3 letters/);
+    expect(handleProblem('-_-_-')).toMatch(/3 letters/);
+  });
+});
+
+describe('kickoff needs a time zone (L6)', () => {
+  it.each([
+    '2027-03-10',
+    '2027-03-10T14:00',
+    '2027-03-10T14:00:00',
+    '2027-03-10 14:00Z',
+  ])('refuses "%s"', (v) => {
+    expect(hasZone(v)).toBe(false);
+    expect(kickoffProblem(v, NOW)).toMatch(/time zone/);
+  });
+  it.each([
+    '2027-03-10T14:00:00Z',
+    '2027-03-10T14:00:00.000Z',
+    '2027-03-10T14:00+01:00',
+    '2027-03-10T14:00:00-0500',
+  ])('accepts "%s"', (v) => {
+    expect(hasZone(v)).toBe(true);
+    expect(kickoffProblem(v, NOW)).toBeNull();
+  });
+});
+
+describe('editing a posted tip (H1)', () => {
+  const current = {
+    category: 'Full Time',
+    pick: 'Home win',
+    odds: 1.85,
+    reasoning: 'Old reason',
+  };
+  it('changes pick within the market, odds and reasoning, and reports the changes', () => {
+    const r = checkTipsterEdit(current, {
+      pick: 'Draw',
+      odds: 3.2,
+      reasoning: 'New reason',
+    });
+    expect(r).toEqual({
+      next: { pick: 'Draw', odds: 3.2, reasoning: 'New reason' },
+      changes: {
+        pick: { from: 'Home win', to: 'Draw' },
+        odds: { from: 1.85, to: 3.2 },
+        reasoning: { from: 'Old reason', to: 'New reason' },
+      },
+    });
+  });
+  it('refuses a pick from another market', () => {
+    expect(checkTipsterEdit(current, { pick: 'Over 2.5' })).toEqual({
+      problem: expect.stringMatching(/Tipsters can post|market cannot change/),
+    });
+  });
+  it('refuses odds above 10.00 and banned or contact wording', () => {
+    expect(checkTipsterEdit(current, { odds: 12 })).toEqual({
+      problem: expect.stringMatching(/between/),
+    });
+    expect(checkTipsterEdit(current, { reasoning: 'sure win' })).toEqual({
+      problem: expect.stringMatching(/sure win/),
+    });
+    expect(checkTipsterEdit(current, { reasoning: 'wa.me/1' })).toEqual({
+      problem: expect.stringMatching(/contact/),
+    });
+  });
+  it('no change -> no changes', () => {
+    expect(checkTipsterEdit(current, { odds: 1.85 })).toMatchObject({
+      changes: {},
+    });
+  });
 });

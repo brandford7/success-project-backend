@@ -10,6 +10,8 @@ import {
   TipsterStatus,
 } from './entities/tipster-profile.entity';
 import { Tip, TipStatus } from '../tips/entities/tip.entity';
+import { TipsterTipEdit } from './entities/tipster-tip-edit.entity';
+import { TipsterProfileEdit } from './entities/tipster-profile-edit.entity';
 import { User } from '../users/entities/user.entity';
 
 const PID = '22222222-2222-4222-8222-222222222222';
@@ -64,6 +66,7 @@ function tipRow(over: Partial<Tip> = {}): Tip {
     resultNotes: null,
     isVip: false,
     tipsterId: PID,
+    createdAt: new Date(Date.now() - 3_600_000),
     ...over,
   });
 }
@@ -129,24 +132,43 @@ function setup(
       .mockResolvedValue(opts.profile === undefined ? profile() : opts.profile),
     save: jest.fn(async (x) => x),
   };
+  const tipEditRepo: any = {
+    create: jest.fn((x) => x),
+    save: jest.fn(async (x) => ({ ...x, editedAt: new Date() })),
+  };
+  const profileEditRepo: any = {
+    insert: jest.fn().mockResolvedValue({}),
+    find: jest.fn().mockResolvedValue([]),
+  };
   const manager: any = {
     query: jest.fn(async (sql: string) => {
-      if (sql.includes('count(*)::int AS n'))
+      if (sql.includes('FROM tipster_daily_posts'))
         return [{ n: opts.postedToday ?? 0 }];
       if (sql.includes('SELECT 1 FROM tips'))
         return opts.duplicate ? [{ '?column?': 1 }] : [];
       return [];
     }),
     getRepository: jest.fn((e: unknown) =>
-      e === Tip ? tipRepoInTx : profileRepoInTx,
+      e === Tip
+        ? tipRepoInTx
+        : e === TipsterTipEdit
+          ? tipEditRepo
+          : e === TipsterProfileEdit
+            ? profileEditRepo
+            : profileRepoInTx,
     ),
   };
   const dataSource: any = {
     query: jest.fn().mockResolvedValue([]),
     manager,
     transaction: jest.fn((cb: (m: unknown) => unknown) => cb(manager)),
+    getRepository: jest.fn(() => profileEditRepo),
   };
-  const tipsService: any = { cacheVersion: jest.fn().mockResolvedValue(7) };
+  const tipsService: any = {
+    cacheVersion: jest.fn().mockResolvedValue(7),
+    invalidateCache: jest.fn().mockResolvedValue(undefined),
+    updateStatus: jest.fn().mockResolvedValue({}),
+  };
   const svc = new TipstersService(
     profiles,
     tips,
@@ -165,6 +187,9 @@ function setup(
     dataSource,
     cache,
     store,
+    tipsService,
+    tipEditRepo,
+    profileEditRepo,
   };
 }
 
@@ -315,7 +340,8 @@ describe('TipstersService: posting tips', () => {
     expect(new Date(r.locksAt).getTime()).toBe(
       new Date(saved.kickoffTime).getTime() - 5 * 60_000,
     );
-    expect(store.get('tipsters:version')).toBe(1);
+    // a generation (timestamp-based), never a small counter
+    expect(store.get('tipsters:version')).toBeGreaterThan(1e15);
   });
 
   it('isVip in the body can never make a VIP tip', async () => {
@@ -393,7 +419,7 @@ describe('TipstersService: lock window on edit and delete', () => {
 
   it('edits a pending tip more than 5 minutes before kickoff', async () => {
     const { svc, tipRepoInTx } = setup();
-    const r = await svc.updateTip(tipster, TID, { ...validTip(), odds: 2.1 });
+    const r = await svc.updateTip(tipster, TID, { odds: 2.1 });
     expect(r.odds).toBe(2.1);
     expect(tipRepoInTx.findOne.mock.calls[0][0]).toMatchObject({
       where: { id: TID, tipsterId: PID },
@@ -575,6 +601,257 @@ describe('TipstersService: admin review', () => {
     const { svc } = setup({ profile: null });
     await expect(svc.approve(admin, PID)).rejects.toBeInstanceOf(
       NotFoundException,
+    );
+  });
+});
+
+describe('TipstersService: cache generations (M1)', () => {
+  it('a lost version key starts a new generation, never an old one, with a long explicit ttl', async () => {
+    const { svc, store, cache } = setup();
+    const tipster = user({}, ['user', 'tipster']);
+    const v1 = await svc.cacheVersion();
+    expect(v1).toBeGreaterThan(1e15);
+    await svc.postTip(tipster, validTip()); // invalidates
+    const v2 = await svc.cacheVersion();
+    expect(v2).toBeGreaterThan(v1);
+    store.delete('tipsters:version'); // the store dropped the key
+    const v3 = await svc.cacheVersion();
+    expect([v1, v2]).not.toContain(v3);
+    for (const call of cache.set.mock.calls.filter(
+      (c: unknown[]) => c[0] === 'tipsters:version',
+    ))
+      expect(call[2]).toBeGreaterThanOrEqual(24 * 3600 * 1000);
+  });
+
+  it('tip writes also move the tips generation (admin lists of tipster tips)', async () => {
+    const { svc, tipsService } = setup();
+    await svc.postTip(user({}, ['user', 'tipster']), validTip());
+    expect(tipsService.invalidateCache).toHaveBeenCalled();
+  });
+});
+
+describe('TipstersService: fixed fields and the edit log (H1)', () => {
+  const tipster = user({}, ['user', 'tipster']);
+
+  it.each([
+    [{ match: 'Arsenal vs Spurs' }, /match cannot change/],
+    [{ league: 'FA Cup' }, /league cannot change/],
+    [{ kickoffTime: inMin(200).toISOString() }, /kickoff cannot change/],
+    [
+      { category: 'BTTS', pick: 'Both teams to score: Yes' },
+      /market cannot change/,
+    ],
+  ])('refuses changing a fixed field (%#)', async (body, msg) => {
+    const { svc, tipRepoInTx } = setup();
+    await expect(svc.updateTip(tipster, TID, body)).rejects.toThrow(msg);
+    expect(tipRepoInTx.save).not.toHaveBeenCalled();
+  });
+
+  it('accepts fixed fields sent back unchanged and logs only real changes', async () => {
+    const own = tipRow();
+    const { svc, tipEditRepo } = setup({ ownTip: own });
+    const r = await svc.updateTip(tipster, TID, {
+      match: ' arsenal  vs chelsea ',
+      league: 'Premier League',
+      kickoffTime: new Date(own.kickoffTime).toISOString(),
+      category: 'Full Time',
+      pick: 'Draw',
+      odds: 3.1,
+    });
+    expect(r.pick).toBe('Draw');
+    expect(r.editedAt).toBeInstanceOf(Date);
+    expect(tipEditRepo.save).toHaveBeenCalledTimes(1);
+    expect(tipEditRepo.create.mock.calls[0][0]).toEqual({
+      tipId: TID,
+      tipsterId: PID,
+      changes: {
+        pick: { from: 'Home win', to: 'Draw' },
+        odds: { from: 1.85, to: 3.1 },
+      },
+    });
+  });
+
+  it('no real change writes nothing', async () => {
+    const { svc, tipEditRepo, tipRepoInTx } = setup();
+    await svc.updateTip(tipster, TID, { odds: 1.85 });
+    expect(tipEditRepo.save).not.toHaveBeenCalled();
+    expect(tipRepoInTx.save).not.toHaveBeenCalled();
+  });
+
+  it('odds above 10.00 are refused on edit', async () => {
+    const { svc } = setup();
+    await expect(svc.updateTip(tipster, TID, { odds: 12 })).rejects.toThrow(
+      /between 1.10 and 10.00/,
+    );
+  });
+
+  it('own views carry postedAt (server time) and editedAt', async () => {
+    const { svc, tipRepoInTx } = setup();
+    const posted = new Date('2027-01-05T10:00:00Z');
+    tipRepoInTx.save.mockImplementationOnce(async (x: object) =>
+      Object.assign(new Tip(), { id: TID, ...x, createdAt: posted }),
+    );
+    const r = await svc.postTip(tipster, validTip());
+    expect(r.postedAt).toEqual(posted);
+    expect(r.editedAt).toBeNull();
+  });
+});
+
+describe('TipstersService: daily cap counts posts made (L3)', () => {
+  it('reads the per-day post counter and adds one per post', async () => {
+    const { svc, manager } = setup({ postedToday: 3 });
+    await svc.postTip(user({}, ['user', 'tipster']), validTip());
+    const sqls = manager.query.mock.calls.map((c: unknown[]) => String(c[0]));
+    expect(
+      sqls.some((q: string) => q.includes('FROM tipster_daily_posts')),
+    ).toBe(true);
+    expect(
+      sqls.some((q: string) => q.includes('INSERT INTO tipster_daily_posts')),
+    ).toBe(true);
+    // the old count of tips that still exist is gone
+    expect(
+      sqls.some((q: string) => q.includes('FROM tips WHERE "tipsterId"')),
+    ).toBe(false);
+  });
+
+  it('deleting does not touch the counter', async () => {
+    const { svc, manager } = setup();
+    await svc.deleteTip(user({}, ['user', 'tipster']), TID);
+    const sqls = manager.query.mock.calls.map((c: unknown[]) => String(c[0]));
+    expect(sqls.some((q: string) => q.includes('tipster_daily_posts'))).toBe(
+      false,
+    );
+  });
+});
+
+describe('TipstersService: display name review and profile log (M2)', () => {
+  it('after approval a new display name waits for review; the public keeps the old one', async () => {
+    const { svc, profileRepoInTx, profileEditRepo } = setup();
+    const r = await svc.updateMine(user(), { displayName: 'Kofi M' });
+    expect(r.profile.displayName).toBe('Kofi');
+    expect(r.profile.pendingDisplayName).toBe('Kofi M');
+    expect(profileRepoInTx.save.mock.calls[0][0].displayName).toBe('Kofi');
+    expect(profileEditRepo.insert.mock.calls[0][0]).toEqual([
+      expect.objectContaining({
+        field: 'displayName',
+        action: 'requested',
+        oldValue: 'Kofi',
+        newValue: 'Kofi M',
+        profileId: PID,
+      }),
+    ]);
+  });
+
+  it('bio edits stay live and are logged', async () => {
+    const { svc, profileEditRepo } = setup();
+    const r = await svc.updateMine(user(), { bio: 'New bio about the PL.' });
+    expect(r.profile.bio).toBe('New bio about the PL.');
+    expect(profileEditRepo.insert.mock.calls[0][0][0]).toMatchObject({
+      field: 'bio',
+      action: 'live',
+    });
+  });
+
+  it('before approval the name changes directly, without a log', async () => {
+    const { svc, profileEditRepo } = setup({
+      profile: profile({ status: TipsterStatus.PENDING, approvedAt: null }),
+    });
+    const r = await svc.updateMine(user(), { displayName: 'Kofi M' });
+    expect(r.profile.displayName).toBe('Kofi M');
+    expect(profileEditRepo.insert).not.toHaveBeenCalled();
+  });
+
+  it('refuses contact details and the site name', async () => {
+    const { svc } = setup();
+    await expect(
+      svc.updateMine(user(), { bio: 'DM me on WhatsApp' }),
+    ).rejects.toThrow(/contact/);
+    await expect(
+      svc.updateMine(user(), { displayName: 'Success Secrets Bet' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('admin approves or rejects the requested name', async () => {
+    const a = setup({ profile: profile({ pendingDisplayName: 'Kofi M' }) });
+    const ok = await a.svc.reviewName(user({ id: 'admin1' }), PID, true);
+    expect(ok.profile.displayName).toBe('Kofi M');
+    expect(ok.profile.pendingDisplayName).toBeNull();
+    const b = setup({ profile: profile({ pendingDisplayName: 'Kofi M' }) });
+    const no = await b.svc.reviewName(user({ id: 'admin1' }), PID, false);
+    expect(no.profile.displayName).toBe('Kofi');
+    expect(b.profileEditRepo.insert.mock.calls[0][0]).toMatchObject({
+      action: 'rejected',
+    });
+    const c = setup();
+    await expect(
+      c.svc.reviewName(user({ id: 'admin1' }), PID, true),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+});
+
+describe('TipstersService: strikes (H1 d)', () => {
+  const admin = user({ id: 'admin1' }, ['admin']);
+
+  it('voids through the settle path and records a strike', async () => {
+    const { svc, tips, tipsService, dataSource } = setup();
+    tips.findOne = jest.fn().mockResolvedValue(tipRow());
+    dataSource.query.mockResolvedValueOnce([{ strikes: 1 }]);
+    const r = await svc.strike(admin, TID, 'Kicked off at 15:00, posted 15:20');
+    expect(tipsService.updateStatus).toHaveBeenCalledWith(TID, {
+      status: TipStatus.VOID,
+      resultNotes: expect.stringMatching(
+        /^Voided: posted after kick-off.*15:20$/,
+      ),
+    });
+    expect(dataSource.query.mock.calls[0][0]).toContain(
+      'strikes = strikes + 1',
+    );
+    expect(r).toEqual({
+      tipId: TID,
+      status: TipStatus.VOID,
+      strikes: 1,
+      considerSuspending: false,
+    });
+  });
+
+  it('suggests suspending from 3 strikes (no automatic suspension)', async () => {
+    const { svc, tips, dataSource, profiles } = setup();
+    tips.findOne = jest.fn().mockResolvedValue(tipRow());
+    dataSource.query.mockResolvedValueOnce([{ strikes: 3 }]);
+    const r = await svc.strike(admin, TID, 'Wrong fixture');
+    expect(r.considerSuspending).toBe(true);
+    expect(profiles.save).not.toHaveBeenCalled();
+  });
+
+  it('a house tip or a repeat strike is refused', async () => {
+    const a = setup();
+    a.tips.findOne = jest.fn().mockResolvedValue(tipRow({ tipsterId: null }));
+    await expect(a.svc.strike(admin, TID, 'x reason')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    const b = setup();
+    b.tips.findOne = jest.fn().mockResolvedValue(
+      tipRow({
+        resultNotes: 'Voided: posted after kick-off or wrong fixture. Late',
+      }),
+    );
+    await expect(b.svc.strike(admin, TID, 'again')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+  });
+});
+
+describe('TipstersService: sitemap', () => {
+  it('lists active handles with their last change', async () => {
+    const { svc, dataSource } = setup();
+    dataSource.query.mockResolvedValueOnce([
+      { handle: 'kofi_tips', lastmod: new Date('2027-01-05T10:00:00Z') },
+    ]);
+    expect(await svc.sitemap()).toEqual([
+      { handle: 'kofi_tips', lastmod: '2027-01-05T10:00:00.000Z' },
+    ]);
+    expect(dataSource.query.mock.calls[0][0]).toContain(
+      "WHERE tp.status = 'active'",
     );
   });
 });

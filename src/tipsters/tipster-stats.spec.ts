@@ -5,6 +5,7 @@ import {
   formAndStreak,
   tipProfit,
 } from './tipster-stats';
+import { roundTo } from './tipster-stats';
 
 const t = (status: string, odds: number, day: number) => ({
   status,
@@ -108,5 +109,21 @@ describe('tipster stats (level stakes, 1 unit)', () => {
       t('won', 1.3, 3),
     ]);
     expect(s.profit).toBe(0.6);
+  });
+});
+
+describe('roundTo (L5)', () => {
+  it.each([
+    [2.175, 2, 2.18],
+    [1.005, 2, 1.01],
+    [10.075, 2, 10.08],
+    [1.255, 2, 1.26],
+    [-2.175, 2, -2.18],
+    [0.1 + 0.2, 2, 0.3],
+    [61.55, 1, 61.6],
+    [19.65, 1, 19.7],
+    [-0.004, 2, 0],
+  ])('roundTo(%p, %p) = %p', (n, d, want) => {
+    expect(roundTo(n, d)).toBe(want);
   });
 });

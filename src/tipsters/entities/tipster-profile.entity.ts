@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -25,6 +26,7 @@ export enum TipsterStatus {
  * handles money (`paidApprovedAt` is reserved for stage 2 and never set).
  */
 @Entity('tipster_profiles')
+@Check('CHK_tipster_profiles_handle', `"handle" ~ '^[a-z0-9_-]{3,24}$'`)
 @Unique('UQ_tipster_profiles_user', ['userId'])
 @Unique('UQ_tipster_profiles_handle', ['handle'])
 @Index('IDX_tipster_profiles_status', ['status'])
@@ -59,8 +61,9 @@ export class TipsterProfile {
 
   @Column({
     type: 'enum',
+    // the default name is tipster_profiles_status_enum (as in the migration);
+    // naming it explicitly makes TypeORM report a schema difference
     enum: TipsterStatus,
-    enumName: 'tipster_profiles_status_enum',
     default: TipsterStatus.PENDING,
   })
   status!: TipsterStatus;
@@ -90,6 +93,20 @@ export class TipsterProfile {
 
   @Column({ type: 'varchar', length: 400, nullable: true })
   suspendedReason!: string | null;
+
+  /** A new display name waiting for admin review (the public keeps `displayName` until approved). */
+  @Column({ type: 'varchar', length: 40, nullable: true })
+  pendingDisplayName!: string | null;
+
+  /** Tips voided by an admin as posted after kick-off or for a wrong fixture. */
+  @Column({ type: 'int', default: 0 })
+  strikes!: number;
+
+  @Column({ type: 'varchar', length: 400, nullable: true })
+  lastStrikeReason!: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  lastStrikeAt!: Date | null;
 
   /** Stage 2 (paid tips): when an admin allowed charging. Never set in stage 1. */
   @Column({ type: 'timestamptz', nullable: true })

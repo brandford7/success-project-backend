@@ -14,46 +14,32 @@ import {
   RESERVED_HANDLES,
   TIPSTER_MARKETS,
 } from './tipsters.constants';
+import {
+  bannedMessage,
+  bannedPhrase,
+  brandProblem,
+  contactProblem,
+  displayNameStaffProblem,
+  handleReserved,
+  visibleAlnum,
+} from './tipster-text';
+
+export { bannedMessage, bannedPhrase, contactProblem } from './tipster-text';
 
 /**
  * Pure rules for the tipster marketplace (no I/O), shared by the service and
  * its tests. Every function returns a problem message, or null when fine.
  */
 
-/** Wording that promises a result. Matched case-insensitively, spaces/hyphens flexible. */
-const BANNED: Array<{ label: string; re: RegExp }> = [
-  { label: 'sure win', re: /\bsure[\s-]*wins?\b/i },
-  { label: 'sure odds', re: /\bsure[\s-]*odds\b/i },
-  { label: 'guaranteed', re: /\bguarantee(?:d|s)?\b/i },
-  { label: '100%', re: /\b100\s*(?:%|percent\b|per\s+cent\b)/i },
-  { label: 'fixed match', re: /\bfixed[\s-]*match(?:es)?\b/i },
-  { label: 'no loss', re: /\bno[\s-]*loss(?:es)?\b/i },
-  { label: 'risk free', re: /\brisk[\s-]*free\b/i },
-];
-
-/** The first banned phrase found in any of the texts, or null. */
-export function bannedPhrase(
-  ...texts: Array<string | null | undefined>
-): string | null {
-  for (const t of texts) {
-    if (!t) continue;
-    // handles use _ and - between words ("sure_win")
-    const text = t.replace(/[_]+/g, ' ');
-    for (const b of BANNED) if (b.re.test(text)) return b.label;
-  }
-  return null;
-}
-
-export function bannedMessage(phrase: string): string {
-  return `Remove "${phrase}": Success Secrets Bet does not allow wording that promises a result (such as "sure win", "guaranteed", "100%", "fixed match", "no loss" or "risk free"). Every tip can lose.`;
-}
-
 export function handleProblem(handle: unknown): string | null {
   if (typeof handle !== 'string' || !HANDLE_RE.test(handle))
     return 'Handle must be 3 to 24 characters: lowercase letters, numbers, _ or -';
+  if ((handle.match(/[a-z0-9]/g) ?? []).length < 3)
+    return 'Handle needs at least 3 letters or numbers';
   if (
     RESERVED_HANDLES.has(handle) ||
-    RESERVED_HANDLES.has(handle.replace(/[-_]/g, ''))
+    RESERVED_HANDLES.has(handle.replace(/[-_]/g, '')) ||
+    handleReserved(handle)
   )
     return 'That handle is reserved. Choose another one';
   return null;
@@ -64,7 +50,11 @@ export function displayNameProblem(name: unknown): string | null {
   const n = name.trim();
   if (n.length < DISPLAY_NAME_MIN || n.length > DISPLAY_NAME_MAX)
     return `Display name must be ${DISPLAY_NAME_MIN} to ${DISPLAY_NAME_MAX} characters`;
-  return null;
+  if (visibleAlnum(n) < 2)
+    return 'Display name needs at least 2 letters or numbers';
+  return (
+    displayNameStaffProblem(n) ?? brandProblem(n) ?? contactProblem(n) ?? null
+  );
 }
 
 export function bioProblem(bio: unknown): string | null {
@@ -72,7 +62,7 @@ export function bioProblem(bio: unknown): string | null {
   if (typeof bio !== 'string') return 'Bio must be text';
   if (bio.trim().length > BIO_MAX)
     return `Bio must be ${BIO_MAX} characters or fewer`;
-  return null;
+  return brandProblem(bio) ?? contactProblem(bio) ?? null;
 }
 
 /** Trimmed, de-duplicated (case-insensitive) league list, empty names dropped. */
@@ -95,7 +85,7 @@ export function leaguesProblem(leagues: string[]): string | null {
     return `Choose at most ${LEAGUES_MAX} leagues`;
   if (leagues.some((l) => l.length > LEAGUE_MAX))
     return `League names must be ${LEAGUE_MAX} characters or fewer`;
-  return null;
+  return contactProblem(...leagues);
 }
 
 /** Locked = no more edits or deletes: kickoff is 5 minutes away or less (or past). */
@@ -108,10 +98,20 @@ export function lockTime(kickoff: Date | string): Date {
   return new Date(new Date(kickoff).getTime() - LOCK_BEFORE_KICKOFF_MS);
 }
 
+/** ISO date-time with a time zone: ...T..:..(:..)(.fff) then Z or +hh:mm / -hhmm. */
+const ZONED_ISO =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
+export const KICKOFF_ZONE_MSG =
+  'Kickoff must be a full date and time with a time zone (for example 2027-01-02T15:00:00Z)';
+export function hasZone(value: string): boolean {
+  return ZONED_ISO.test(value.trim());
+}
+
 export function kickoffProblem(
   kickoff: unknown,
   now = new Date(),
 ): string | null {
+  if (typeof kickoff === 'string' && !hasZone(kickoff)) return KICKOFF_ZONE_MSG;
   const d = new Date(
     typeof kickoff === 'string' || kickoff instanceof Date ? kickoff : NaN,
   );
@@ -205,6 +205,8 @@ export function checkTipsterTip(
     };
   const banned = bannedPhrase(match, league, reasoning);
   if (banned) return { problem: bannedMessage(banned) };
+  const contact = contactProblem(match, league, reasoning);
+  if (contact) return { problem: contact };
   return {
     tip: {
       match,
@@ -216,6 +218,72 @@ export function checkTipsterTip(
       reasoning,
     },
   };
+}
+
+export interface TipsterTipEdit {
+  pick?: string;
+  odds?: number;
+  reasoning?: string | null;
+}
+
+/**
+ * An edit may change only the pick (within the same market), the odds and the
+ * reasoning. Match, league, kickoff and market are fixed once posted.
+ * Returns the changed fields (old -> new) and the values to save.
+ */
+export function checkTipsterEdit(
+  current: {
+    category: string;
+    pick: string;
+    odds: number;
+    reasoning: string | null;
+  },
+  input: TipsterTipEdit,
+):
+  | {
+      next: { pick: string; odds: number; reasoning: string | null };
+      changes: Record<string, { from: unknown; to: unknown }>;
+    }
+  | { problem: string } {
+  let pick = current.pick;
+  if (input.pick !== undefined) {
+    const m = tipsterMarket(current.category, input.pick);
+    if ('problem' in m) return m;
+    if (m.category !== current.category)
+      return {
+        problem:
+          'The market cannot change after posting: delete the tip and post a new one',
+      };
+    pick = m.pick;
+  }
+  let odds = Number(current.odds);
+  if (input.odds !== undefined) {
+    const op = oddsProblem(input.odds);
+    if (op) return { problem: op };
+    odds = Number(input.odds);
+  }
+  let reasoning = current.reasoning ?? null;
+  if (input.reasoning !== undefined) {
+    reasoning =
+      typeof input.reasoning === 'string' && input.reasoning.trim()
+        ? input.reasoning.trim()
+        : null;
+    if (reasoning && reasoning.length > REASONING_MAX)
+      return {
+        problem: `Reasoning must be ${REASONING_MAX} characters or fewer`,
+      };
+    const banned = bannedPhrase(reasoning);
+    if (banned) return { problem: bannedMessage(banned) };
+    const contact = contactProblem(reasoning);
+    if (contact) return { problem: contact };
+  }
+  const changes: Record<string, { from: unknown; to: unknown }> = {};
+  if (pick !== current.pick) changes.pick = { from: current.pick, to: pick };
+  if (odds !== Number(current.odds))
+    changes.odds = { from: Number(current.odds), to: odds };
+  if (reasoning !== (current.reasoning ?? null))
+    changes.reasoning = { from: current.reasoning ?? null, to: reasoning };
+  return { next: { pick, odds, reasoning }, changes };
 }
 
 /** Start of the UTC day containing `now` (the daily cap resets at 00:00 UTC). */

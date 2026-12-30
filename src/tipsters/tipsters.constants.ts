@@ -29,6 +29,7 @@ export const RESERVED_HANDLES = new Set([
   'system',
   'settings',
   'dashboard',
+  'sitemap',
 ]);
 
 export const DISPLAY_NAME_MIN = 2;
@@ -45,7 +46,7 @@ export const LOCK_BEFORE_KICKOFF_MS = 5 * 60_000;
 export const MAX_AHEAD_MS = 14 * 86_400_000;
 export const DAILY_TIP_CAP = 10;
 export const ODDS_MIN = 1.1;
-export const ODDS_MAX = 20;
+export const ODDS_MAX = 10;
 
 /** Tipsters with fewer settled (won + lost) tips are listed after the ranked ones as "New". */
 export const RANKED_MIN_SETTLED = 10;

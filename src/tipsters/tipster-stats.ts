@@ -46,8 +46,19 @@ export interface TipsterStats {
   isNew: boolean;
 }
 
-const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
-const round1 = (n: number) => Math.round((n + Number.EPSILON) * 10) / 10;
+/**
+ * Half away from zero at `places` decimals, immune to binary noise:
+ * 2.175 * 100 is 217.49999999999997 in floating point, so it is read back at
+ * 12 significant digits (217.5) before rounding. roundTo(2.175, 2) === 2.18.
+ */
+export function roundTo(n: number, places: number): number {
+  const f = 10 ** places;
+  const scaled = Number((Math.abs(n) * f).toPrecision(12));
+  const r = (Math.sign(n) * Math.round(scaled)) / f;
+  return Object.is(r, -0) ? 0 : r;
+}
+const round2 = (n: number) => roundTo(n, 2);
+const round1 = (n: number) => roundTo(n, 1);
 
 /** Level-stake profit of one tip: won odds - 1, lost -1, void and pending 0. */
 export function tipProfit(status: string, odds: number | string): number {

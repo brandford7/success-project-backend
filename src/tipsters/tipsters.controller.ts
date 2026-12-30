@@ -49,6 +49,15 @@ export class TipstersController {
     return this.svc.listPublic(q.sort ?? 'profit', q.page ?? 1, q.limit ?? 20);
   }
 
+  @Get('sitemap')
+  @Public()
+  @ApiOperation({
+    summary: 'Active tipster handles with last change, for the sitemap',
+  })
+  sitemap() {
+    return this.svc.sitemap();
+  }
+
   @Post('apply')
   @ApiBearerAuth('access-token')
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
