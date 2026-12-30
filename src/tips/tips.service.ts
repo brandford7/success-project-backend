@@ -30,6 +30,11 @@ import {
 } from './market-hubs';
 
 const VERSION_KEY = 'tips:version';
+/** Explicit, long life for the generation key (never 0 = store default). */
+const VERSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** Unique per call in practice: milliseconds x 1000 + random 0-999 (stays below 2^53). */
+const newGeneration = () =>
+  Date.now() * 1000 + Math.floor(Math.random() * 1000);
 const TIP_COLUMNS = [
   'tip.id',
   'tip.match',
@@ -125,13 +130,27 @@ export class TipsService {
 
   // --- cache -------------------------------------------------------------------
 
+  /**
+   * Current cache generation. Never a small counter: a ttl of 0 means "store default" (CACHE_TTL_SECONDS) with the
+   * in-memory store, so a counter expired, fell back to 0 and old `tips:*:0:*` entries were served again after a
+   * write. A missing key now starts a NEW generation (a timestamp), so stale keys can never be matched again.
+   */
   private async version(): Promise<number> {
-    return (await this.cache.get<number>(VERSION_KEY)) ?? 0;
+    const v = await this.cache.get<number>(VERSION_KEY);
+    if (typeof v === 'number') return v;
+    const fresh = newGeneration();
+    await this.cache.set(VERSION_KEY, fresh, VERSION_TTL_MS);
+    return fresh;
   }
 
-  /** Explicit invalidation on every write: bump the version all feed keys embed. */
+  /** Explicit invalidation on every write: move to a new generation all feed keys embed. */
   private async invalidate(): Promise<void> {
-    await this.cache.set(VERSION_KEY, (await this.version()) + 1, 0);
+    const prev = (await this.cache.get<number>(VERSION_KEY)) ?? 0;
+    await this.cache.set(
+      VERSION_KEY,
+      Math.max(newGeneration(), prev + 1),
+      VERSION_TTL_MS,
+    );
   }
 
   // --- writes ------------------------------------------------------------------

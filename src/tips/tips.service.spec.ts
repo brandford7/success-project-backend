@@ -192,7 +192,39 @@ describe('TipsService access control', () => {
         awayScore: 1,
       });
       expect(gamification.settleTip).toHaveBeenCalledWith('t');
-      expect(cache.set).toHaveBeenCalledWith('tips:version', 1, 0);
+      const call = cache.set.mock.calls.find(
+        (c: unknown[]) => c[0] === 'tips:version',
+      );
+      expect(call).toBeDefined();
+      expect(call[1]).toBeGreaterThan(0);
+      // an explicit long ttl: 0 means "store default" (30 s) in the in-memory store
+      expect(call[2]).toBeGreaterThanOrEqual(24 * 60 * 60 * 1000);
+    });
+
+    it('never reuses an old cache generation after the version key is lost', async () => {
+      let clock = 1_800_000_000_000;
+      const now = jest
+        .spyOn(Date, 'now')
+        .mockImplementation(() => (clock += 5));
+      const { service, repo, cache } = build();
+      repo.findOne = jest
+        .fn()
+        .mockResolvedValue({ id: 't', status: TipStatus.PENDING });
+      repo.save = jest.fn((t) => Promise.resolve(t));
+      const before = await (service as any).version();
+      await service.updateStatus('t', {
+        status: TipStatus.WON,
+        homeScore: 1,
+        awayScore: 0,
+      });
+      const afterWrite = await (service as any).version();
+      expect(afterWrite).toBeGreaterThan(before);
+      // simulate the key expiring / being evicted: the next generation must be new, not 0 or `before`
+      cache.get.mockImplementationOnce(() => Promise.resolve(undefined));
+      const afterLoss = await (service as any).version();
+      expect(afterLoss).not.toBe(0);
+      expect(afterLoss).not.toBe(before);
+      now.mockRestore();
     });
 
     it('does not fail the admin action if settlement throws (the sweep retries)', async () => {
