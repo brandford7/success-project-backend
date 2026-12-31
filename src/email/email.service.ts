@@ -24,6 +24,15 @@ const HIGH_PRIORITY_RESERVE = 0.2;
 /** Brand navy from the site palette ("Ink & Pitch" primary #1B2A62). */
 const BRAND_INK = '#1b2a62';
 
+/** "jane.doe@example.com" -> "j***@example.com" (HTML-safe characters only). */
+export function maskEmail(email: string): string {
+  const at = email.lastIndexOf('@');
+  const domain = at >= 0 ? email.slice(at + 1) : '';
+  const first = email.charAt(0);
+  const safe = (s: string) => s.replace(/[^a-zA-Z0-9.\-_+]/g, '');
+  return `${safe(first)}***@${safe(domain)}`;
+}
+
 @Injectable()
 export class EmailService {
   private readonly logger = new Logger(EmailService.name);
@@ -165,6 +174,21 @@ export class EmailService {
        <p>Or copy and paste this link into your browser:</p>
        <p style="word-break:break-all;color:${BRAND_INK};">${verifyUrl}</p>
        <p><strong>This link expires in 24 hours.</strong></p>`,
+    );
+    await this.sendEmail(to, subject, html);
+  }
+
+  /**
+   * Sent to the OLD verified address after the account email was switched to
+   * a new one. The new address is masked so this mail never discloses it.
+   */
+  async sendEmailChangedNotice(to: string, newEmail: string): Promise<void> {
+    const subject = `Your ${BRAND_NAME} account email was changed`;
+    const html = this.layout(
+      'Your account email was changed',
+      `<p>The email address on your ${BRAND_NAME} account was changed to <strong>${maskEmail(newEmail)}</strong>. This address will no longer be used for sign-in, password resets or receipts.</p>
+       <p>If you made this change, there is nothing else to do.</p>
+       <p>If you did not, someone may know your password. Please contact us straight away so we can secure your account.</p>`,
     );
     await this.sendEmail(to, subject, html);
   }

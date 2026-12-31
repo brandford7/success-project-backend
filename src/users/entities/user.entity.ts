@@ -84,6 +84,35 @@ export class User {
   @Column({ type: 'timestamptz', nullable: true })
   emailVerifiedAt!: Date | null;
 
+  /**
+   * An email the user asked to add or switch to, waiting for its link to be
+   * clicked. Not a sign-in identifier and not unique: uniqueness is checked
+   * when the change is requested and again when it is verified. The current
+   * `email` keeps working until then.
+   */
+  @ApiProperty({
+    nullable: true,
+    description: 'Email waiting for verification',
+  })
+  @Column({ type: 'varchar', nullable: true })
+  pendingEmail!: string | null;
+
+  // --- contact phone (added from the profile) ---------------------------------
+
+  /**
+   * A phone number added from the profile, in E.164. Deliberately NOT unique
+   * and never used to sign in: it is not verified, so it must not reserve the
+   * number or block its real owner from registering with it.
+   */
+  @ApiProperty({ nullable: true, example: '+233201234567' })
+  @Column({ type: 'varchar', nullable: true })
+  contactPhone!: string | null;
+
+  /** Kept for the later WhatsApp code step; always null for now. */
+  @ApiProperty({ nullable: true })
+  @Column({ type: 'timestamptz', nullable: true })
+  contactPhoneVerifiedAt!: Date | null;
+
   // --- brute-force protection ------------------------------------------------
 
   /**

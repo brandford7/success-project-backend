@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Get,
   Delete,
+  Put,
   Param,
   UseGuards,
   Req,
@@ -43,6 +44,8 @@ import {
   refreshIpKey,
 } from '../common/throttler.config';
 import { ResetPasswordDto } from './dto/reset-password.dto';
+import { ChangeEmailDto } from './dto/change-email.dto';
+import { ContactPhoneDto } from './dto/contact-phone.dto';
 import type { RequestContext } from './token.service';
 import {
   ApiCreatedResponse,
@@ -117,6 +120,74 @@ export class AuthController {
   @ApiOkResponse({ type: PublicUserDto })
   getProfile(@CurrentUser() user: User): PublicUserDto {
     return PublicUserDto.from(user);
+  }
+
+  @Post('me/email')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @HttpCode(HttpStatus.OK)
+  // 10/hour per IP plus 3/hour per signed-in user (below): each request
+  // sends an email, so it must not become a way to mail-bomb an address.
+  @Throttle({ default: { limit: 10, ttl: 3_600_000 } })
+  @ApiOperation({
+    summary: 'Add an email or start changing it',
+    description:
+      'Needs the current password. The address is held as pendingEmail and a verification link is sent to it; it becomes the sign-in email only once verified.',
+  })
+  @ApiOkResponse({ type: PublicUserDto })
+  async requestEmailChange(
+    @CurrentUser() user: User,
+    @Body() dto: ChangeEmailDto,
+  ): Promise<PublicUserDto> {
+    const perUser = await this.limiter.hit(
+      'email-change-user',
+      user.id,
+      3,
+      3_600_000,
+    );
+    if (perUser.blocked) {
+      throw new RateLimitedException(perUser.retryAfterSeconds);
+    }
+    return this.authService.requestEmailChange(user.id, dto);
+  }
+
+  @Delete('me/pending-email')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Cancel a pending email change' })
+  @ApiOkResponse({ type: PublicUserDto })
+  async cancelPendingEmail(@CurrentUser() user: User): Promise<PublicUserDto> {
+    return this.authService.cancelPendingEmail(user.id);
+  }
+
+  @Put('me/phone')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @HttpCode(HttpStatus.OK)
+  // Checks the password with bcrypt: same ceiling as change-password.
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @ApiOperation({
+    summary: 'Save a contact phone number',
+    description:
+      'Needs the current password. Stored in E.164 as contactPhone; not verified, not unique and not used to sign in.',
+  })
+  @ApiOkResponse({ type: PublicUserDto })
+  async setContactPhone(
+    @CurrentUser() user: User,
+    @Body() dto: ContactPhoneDto,
+  ): Promise<PublicUserDto> {
+    return this.authService.setContactPhone(user.id, dto);
+  }
+
+  @Delete('me/phone')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Remove the contact phone number' })
+  @ApiOkResponse({ type: PublicUserDto })
+  async removeContactPhone(@CurrentUser() user: User): Promise<PublicUserDto> {
+    return this.authService.removeContactPhone(user.id);
   }
 
   @Post('refresh')

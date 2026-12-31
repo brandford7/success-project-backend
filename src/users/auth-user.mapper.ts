@@ -2,6 +2,23 @@ import { User } from './entities/user.entity';
 import { Role } from '../role/entities/role.entity';
 import type { VipAccessSnapshot } from '../subscriptions/entitlement';
 
+/** User columns read by the auth queries (never the select:false ones). */
+const AUTH_USER_COLUMNS = [
+  'id',
+  'email',
+  'phoneNumber',
+  'pendingEmail',
+  'contactPhone',
+  'contactPhoneVerifiedAt',
+  'tokenVersion',
+  'emailVerifiedAt',
+  'lastLoginAt',
+  'isVip',
+  'vipExpiresAt',
+  'createdAt',
+  'updatedAt',
+] as const;
+
 /** Role shape produced by the `json_build_object(...)` in the auth queries. */
 interface RawRole {
   id: string;
@@ -27,21 +44,9 @@ export function toAuthUser(
   rolesKey = `${prefix}roles`,
   vipKey = `${prefix}vip`,
 ): User {
-  const columns = [
-    'id',
-    'email',
-    'phoneNumber',
-    'tokenVersion',
-    'emailVerifiedAt',
-    'lastLoginAt',
-    'isVip',
-    'vipExpiresAt',
-    'createdAt',
-    'updatedAt',
-  ];
   const user = new User();
   const target = user as unknown as Record<string, unknown>;
-  for (const c of columns) target[c] = row[`${prefix}${c}`];
+  for (const c of AUTH_USER_COLUMNS) target[c] = row[`${prefix}${c}`];
   const roles = (row[rolesKey] as RawRole[] | null) ?? [];
   user.roles = roles.map((r) =>
     Object.assign(new Role(), r, { createdAt: new Date(r.createdAt) }),
@@ -65,20 +70,9 @@ export function toAuthUser(
 
 /** SQL column list matching `toAuthUser`, with an optional alias prefix. */
 export function authUserColumnsSql(alias: string, prefix = ''): string {
-  return [
-    'id',
-    'email',
-    'phoneNumber',
-    'tokenVersion',
-    'emailVerifiedAt',
-    'lastLoginAt',
-    'isVip',
-    'vipExpiresAt',
-    'createdAt',
-    'updatedAt',
-  ]
-    .map((c) => `${alias}."${c}" AS "${prefix}${c}"`)
-    .join(', ');
+  return AUTH_USER_COLUMNS.map(
+    (c) => `${alias}."${c}" AS "${prefix}${c}"`,
+  ).join(', ');
 }
 
 /** `LEFT JOIN LATERAL` fragment yielding a `roles` JSON array for user alias `u`. */

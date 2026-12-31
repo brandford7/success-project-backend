@@ -125,6 +125,25 @@ describe('route posture', () => {
     expect(unprotected).toEqual([]);
   });
 
+  it('profile contact-detail routes exist and need a signed-in user', () => {
+    const ids = [
+      'AuthController.requestEmailChange',
+      'AuthController.cancelPendingEmail',
+      'AuthController.setContactPhone',
+      'AuthController.removeContactPhone',
+    ];
+    const found = all.filter((r) => ids.includes(r.id));
+    expect(found.map((r) => `${r.method} ${r.path}`).sort()).toEqual(
+      [
+        `${RequestMethod.POST} me/email`,
+        `${RequestMethod.DELETE} me/pending-email`,
+        `${RequestMethod.PUT} me/phone`,
+        `${RequestMethod.DELETE} me/phone`,
+      ].sort(),
+    );
+    for (const r of found) expect(r.isPublic).toBe(false);
+  });
+
   it('every promotions admin route requires the admin role and is not public', () => {
     const admin = all.filter((r) =>
       r.id.startsWith('AdminPromotionsController.'),
