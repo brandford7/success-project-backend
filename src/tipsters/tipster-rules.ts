@@ -23,6 +23,9 @@ import {
   displayNameStaffProblem,
   fixtureKey,
   handleReserved,
+  lengthProblem,
+  normalizeText,
+  TEXT_HARD_MAX,
   visibleAlnum,
   zalgoProblem,
 } from './tipster-text';
@@ -34,12 +37,26 @@ export {
   cleanStoredText,
   contactProblem,
   fixtureKey,
+  lengthProblem,
 } from './tipster-text';
 
-/** Every text check for tipster-written free text: stacked marks, promises, contact details, the site's name. */
+/**
+ * Every text check for tipster-written free text: length, stacked marks, promises, contact details, the site's name.
+ * The texts are the fields of one item (a tip's match, league and reasoning; a bio; a league list): contact details
+ * are looked for across them together. Text longer than any field allows, or that grows to more than twice its
+ * length when normalised, is refused before the other checks run.
+ */
 export function textProblem(
   ...texts: Array<string | null | undefined>
 ): string | null {
+  for (const t of texts) {
+    if (!t) continue;
+    if (t.length > TEXT_HARD_MAX)
+      return `Text must be ${TEXT_HARD_MAX} characters or fewer`;
+    const n = normalizeText(t).length;
+    if (n > TEXT_HARD_MAX || n > 2 * t.length)
+      return 'Text is too long once special characters are counted as the letters they stand for. Use plain letters';
+  }
   const z = zalgoProblem(...texts);
   if (z) return z;
   const banned = bannedPhrase(...texts);
@@ -71,6 +88,8 @@ export function displayNameProblem(name: unknown): string | null {
   const n = name.trim();
   if (n.length < DISPLAY_NAME_MIN || n.length > DISPLAY_NAME_MAX)
     return `Display name must be ${DISPLAY_NAME_MIN} to ${DISPLAY_NAME_MAX} characters`;
+  const lp = lengthProblem(n, DISPLAY_NAME_MAX, 'Display name');
+  if (lp) return lp;
   if (visibleAlnum(n) < 2)
     return 'Display name needs at least 2 letters or numbers';
   return (
@@ -84,9 +103,7 @@ export function displayNameProblem(name: unknown): string | null {
 export function bioProblem(bio: unknown): string | null {
   if (bio === undefined || bio === null) return null;
   if (typeof bio !== 'string') return 'Bio must be text';
-  if (bio.trim().length > BIO_MAX)
-    return `Bio must be ${BIO_MAX} characters or fewer`;
-  return textProblem(bio);
+  return lengthProblem(bio.trim(), BIO_MAX, 'Bio') ?? textProblem(bio);
 }
 
 /** Trimmed, de-duplicated (case-insensitive) league list, empty names dropped. */
@@ -107,8 +124,10 @@ export function cleanLeagues(leagues: unknown): string[] {
 export function leaguesProblem(leagues: string[]): string | null {
   if (leagues.length > LEAGUES_MAX)
     return `Choose at most ${LEAGUES_MAX} leagues`;
-  if (leagues.some((l) => l.length > LEAGUE_MAX))
-    return `League names must be ${LEAGUE_MAX} characters or fewer`;
+  for (const l of leagues) {
+    const lp = lengthProblem(l, LEAGUE_MAX, 'League names');
+    if (lp) return lp;
+  }
   return textProblem(...leagues);
 }
 
@@ -221,10 +240,7 @@ export function checkTipsterTip(
     .trim()
     .replace(/\s+/g, ' ');
   const reasoning = cleanReasoning(input.reasoning);
-  const mp =
-    match.length > 200
-      ? 'Match must be 200 characters or fewer'
-      : matchProblem(match);
+  const mp = lengthProblem(match, 200, 'Match') ?? matchProblem(match);
   if (mp) return { problem: mp };
   const key = fixtureKey(match);
   if (!key)
@@ -232,18 +248,16 @@ export function checkTipsterTip(
       problem: 'Write the match as "Home vs Away" with two different teams',
     };
   if (!league) return { problem: 'League is required' };
-  if (league.length > 100)
-    return { problem: 'League must be 100 characters or fewer' };
+  const lgp = lengthProblem(league, 100, 'League');
+  if (lgp) return { problem: lgp };
   const kp = kickoffProblem(input.kickoffTime, now);
   if (kp) return { problem: kp };
   const m = tipsterMarket(input.category, input.pick);
   if ('problem' in m) return m;
   const op = oddsProblem(input.odds);
   if (op) return { problem: op };
-  if (reasoning && reasoning.length > REASONING_MAX)
-    return {
-      problem: `Reasoning must be ${REASONING_MAX} characters or fewer`,
-    };
+  const rp = lengthProblem(reasoning, REASONING_MAX, 'Reasoning');
+  if (rp) return { problem: rp };
   const tp = textProblem(match, league, reasoning);
   if (tp) return { problem: tp };
   return {
@@ -282,6 +296,9 @@ export function checkTipsterEdit(
     pick: string;
     odds: number;
     reasoning: string | null;
+    /** read with the reasoning, so contact details split across the fields are found */
+    match?: string;
+    league?: string;
   },
   input: TipsterTipEdit,
 ):
@@ -304,11 +321,11 @@ export function checkTipsterEdit(
   let reasoning = current.reasoning ?? null;
   if (input.reasoning !== undefined) {
     reasoning = cleanReasoning(input.reasoning);
-    if (reasoning && reasoning.length > REASONING_MAX)
-      return {
-        problem: `Reasoning must be ${REASONING_MAX} characters or fewer`,
-      };
-    const tp = textProblem(reasoning);
+    const rp = lengthProblem(reasoning, REASONING_MAX, 'Reasoning');
+    if (rp) return { problem: rp };
+    const tp = reasoning
+      ? textProblem(current.match, current.league, reasoning)
+      : null;
     if (tp) return { problem: tp };
   }
   const changes: Record<string, { from: unknown; to: unknown }> = {};

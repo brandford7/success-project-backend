@@ -32,6 +32,12 @@ function build() {
     getOne: jest.fn(),
   };
   const repo: any = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
+  // updateStatus locks the row in a transaction: the mock runs it on the same repo
+  repo.manager = {
+    transaction: jest.fn((fn: (m: unknown) => unknown) =>
+      fn({ getRepository: () => repo }),
+    ),
+  };
   const store = new Map<string, unknown>();
   const cache: any = {
     get: jest.fn((k: string) => Promise.resolve(store.get(k))),
@@ -176,6 +182,83 @@ describe('TipsService access control', () => {
       await expect(service.getVipTips(user({}), {})).rejects.toBeInstanceOf(
         ForbiddenException,
       );
+    });
+  });
+
+  describe('tipster tips (QA round 3)', () => {
+    const admin: any = { id: 'admin', isAdmin: () => true };
+    it('PATCH /tips/:id refuses a tipster tip: odds and pick change only through the logged tools', async () => {
+      const { service, repo } = build();
+      repo.findOne = jest.fn().mockResolvedValue({
+        id: 't',
+        tipsterId: 'p1',
+        status: TipStatus.PENDING,
+        createdBy: { id: 'u1' },
+      });
+      repo.save = jest.fn();
+      await expect(service.update('t', { odds: 7.5 }, admin)).rejects.toThrow(
+        /use the tipster tools/,
+      );
+      await expect(
+        service.update('t', { pick: 'Home win' }, admin),
+      ).rejects.toThrow(/use the tipster tools/);
+      expect(repo.save).not.toHaveBeenCalled();
+    });
+    it('a tip voided with a strike cannot be settled again', async () => {
+      const { service, repo } = build();
+      repo.findOne = jest.fn().mockResolvedValue({
+        id: 't',
+        tipsterId: 'p1',
+        status: TipStatus.VOID,
+        kickoffTime: new Date(Date.now() - 86_400_000),
+        resultNotes:
+          'Voided: posted after kick-off or wrong fixture. Posted at 16:10',
+      });
+      repo.save = jest.fn();
+      await expect(
+        service.updateStatus('t', {
+          status: TipStatus.WON,
+          kickoffConfirmed: true,
+        }),
+      ).rejects.toThrow(/voided with a strike/);
+      expect(repo.save).not.toHaveBeenCalled();
+    });
+    it('locks the row; a second identical settle gets 409', async () => {
+      const { service, repo } = build();
+      const row: any = {
+        id: 't',
+        status: TipStatus.PENDING,
+        kickoffTime: new Date(Date.now() - 86_400_000),
+        homeScore: null,
+        awayScore: null,
+      };
+      repo.findOne = jest.fn(() => Promise.resolve({ ...row }));
+      repo.save = jest.fn((t) => {
+        Object.assign(row, t);
+        return Promise.resolve(t);
+      });
+      await service.updateStatus('t', {
+        status: TipStatus.WON,
+        homeScore: 2,
+        awayScore: 1,
+      });
+      expect(repo.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ lock: { mode: 'pessimistic_write' } }),
+      );
+      await expect(
+        service.updateStatus('t', {
+          status: TipStatus.WON,
+          homeScore: 2,
+          awayScore: 1,
+        }),
+      ).rejects.toThrow(/already settled as won/);
+      // a score correction on a settled tip is still allowed
+      await service.updateStatus('t', {
+        status: TipStatus.WON,
+        homeScore: 3,
+        awayScore: 1,
+      });
+      expect(repo.save).toHaveBeenCalledTimes(2);
     });
   });
 

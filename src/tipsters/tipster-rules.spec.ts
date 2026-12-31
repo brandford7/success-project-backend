@@ -247,13 +247,13 @@ describe('banned wording: disguised (L1)', () => {
     'you cannot lose',
     'zero risk',
     'certain win',
-    'one hundred percent',
-    '100 pct',
+    'one hundred percent sure',
+    '100 pct safe',
     'fixed game',
     'fixed games weekly',
     'guarantees',
     'guaranty',
-    '100%',
+    '100% win',
   ])('rejects "%s"', (text) => {
     expect(bannedPhrase(text)).not.toBeNull();
   });
@@ -266,6 +266,10 @@ describe('banned wording: disguised (L1)', () => {
     'Both teams scored 3-1 2-0 1-1 4-2 in the last four',
     'Arsenal 1 0 Chelsea last time',
     'A.C. Milan vs Inter',
+    // 100% is only a promise next to win, sure, safe, guaranteed, certain or lock words (round 3)
+    '100%',
+    'one hundred percent',
+    'Saka 100% fit',
   ])('allows "%s"', (text) => {
     expect(bannedPhrase(text)).toBeNull();
   });

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
@@ -28,6 +29,11 @@ import {
   marketWhere,
   type TipMarket,
 } from './market-hubs';
+import { STRIKE_NOTE } from '../tipsters/tipsters.constants';
+
+/** PATCH /tips/:id is for house tips; tipster tips change only through the logged tipster tools. */
+export const TIPSTER_TIP_EDIT_REFUSED =
+  'This is a tipster tip: use the tipster tools (Correct the odds, Hide reasoning, Void and add strike, or settle it on the settle page). Every change there is logged';
 
 const VERSION_KEY = 'tips:version';
 /** Explicit, long life for the generation key (never 0 = store default). */
@@ -192,11 +198,10 @@ export class TipsService {
       );
     }
 
+    // tipster tips: odds, pick, match and the rest change only through the logged tools
+    if (tip.tipsterId) throw new BadRequestException(TIPSTER_TIP_EDIT_REFUSED);
     const { country, kickoffTime, ...rest } = dto;
     void country; // not a tips column
-    if (tip.tipsterId && rest.isVip) {
-      throw new BadRequestException('Tipster tips are always free');
-    }
     const previousStatus = tip.status;
     assertTipsterSettle(tip, rest.status ?? tip.status, false);
     if (kickoffTime) {
@@ -231,18 +236,39 @@ export class TipsService {
     return this.stripCreator(saved);
   }
 
+  /**
+   * Settle one tip. The row is locked for the check and the write, so two
+   * settles at once run one after the other: the second sees the first's
+   * result and gets 409 when it would change nothing.
+   */
   async updateStatus(id: string, dto: UpdateTipStatusDto): Promise<Tip> {
-    const tip = await this.tipRepository.findOne({ where: { id } });
-    if (!tip) throw new NotFoundException(`Tip with ID ${id} not found`);
-    assertSettleAllowed(dto.status, tip.status, tip.kickoffTime);
-    assertTipsterSettle(tip, dto.status, dto.kickoffConfirmed === true);
+    const saved = await this.tipRepository.manager.transaction(async (m) => {
+      const repo = m.getRepository(Tip);
+      const tip = await repo.findOne({
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!tip) throw new NotFoundException(`Tip with ID ${id} not found`);
+      assertSettleAllowed(dto.status, tip.status, tip.kickoffTime);
+      assertTipsterSettle(tip, dto.status, dto.kickoffConfirmed === true);
+      if (
+        tip.status !== TipStatus.PENDING &&
+        tip.status === dto.status &&
+        (dto.resultNotes === undefined ||
+          dto.resultNotes === tip.resultNotes) &&
+        (dto.homeScore === undefined || dto.homeScore === tip.homeScore) &&
+        (dto.awayScore === undefined || dto.awayScore === tip.awayScore)
+      )
+        throw new ConflictException(
+          `This tip is already settled as ${tip.status}`,
+        );
 
-    tip.status = dto.status;
-    if (dto.resultNotes !== undefined) tip.resultNotes = dto.resultNotes;
-    if (dto.homeScore !== undefined) tip.homeScore = dto.homeScore;
-    if (dto.awayScore !== undefined) tip.awayScore = dto.awayScore;
-
-    const saved = await this.tipRepository.save(tip);
+      tip.status = dto.status;
+      if (dto.resultNotes !== undefined) tip.resultNotes = dto.resultNotes;
+      if (dto.homeScore !== undefined) tip.homeScore = dto.homeScore;
+      if (dto.awayScore !== undefined) tip.awayScore = dto.awayScore;
+      return repo.save(tip);
+    });
     await this.invalidate();
     if (saved.status !== TipStatus.PENDING) await this.settle(saved.id);
     return saved;
@@ -912,18 +938,24 @@ function feedOrder(query: QueryTipsDto): 'ASC' | 'DESC' {
 }
 
 /**
- * Tipster tips: a withdrawn tip is never settled, and won/lost need the admin
- * to confirm the real kickoff was after the tip was posted (the settle page
- * asks; "posted after the match started" goes through the strike path).
+ * Tipster tips: a withdrawn tip is never settled, a tip voided with a strike
+ * is final, and won/lost need the admin to confirm the real kickoff was after
+ * the tip was posted (the settle page asks; "posted after the match started"
+ * goes through the strike path).
  */
 export function assertTipsterSettle(
-  tip: Pick<Tip, 'tipsterId' | 'withdrawnAt' | 'status'>,
+  tip: Pick<Tip, 'tipsterId' | 'withdrawnAt' | 'status'> &
+    Partial<Pick<Tip, 'resultNotes'>>,
   next: TipStatus,
   kickoffConfirmed: boolean,
 ): void {
   if (!tip.tipsterId) return;
   if (tip.withdrawnAt)
     throw new BadRequestException('The tipster withdrew this tip');
+  if (tip.resultNotes?.startsWith(STRIKE_NOTE))
+    throw new ConflictException(
+      'This tip was voided with a strike: that is final and it cannot be settled again',
+    );
   if (
     next !== tip.status &&
     (next === TipStatus.WON || next === TipStatus.LOST) &&

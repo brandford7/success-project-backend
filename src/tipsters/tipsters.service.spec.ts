@@ -87,6 +87,8 @@ function setup(
     postedToday?: number;
     duplicate?: boolean;
     ownTip?: Tip | null;
+    /** the tipster's tips within 60 hours (same-team check) */
+    nearby?: Array<{ match: string }>;
   } = {},
 ) {
   const store = new Map<string, unknown>();
@@ -147,6 +149,7 @@ function setup(
         return [{ n: opts.postedToday ?? 0 }];
       if (sql.includes('SELECT 1 FROM tips'))
         return opts.duplicate ? [{ '?column?': 1 }] : [];
+      if (sql.includes('SELECT match FROM tips')) return opts.nearby ?? [];
       if (sql.includes('FROM tipster_tip_edits'))
         return tipEditRepo.save.mock.calls.map((c: any[]) => ({
           tipId: c[0].tipId,
@@ -1143,5 +1146,215 @@ describe('TipstersService: sitemap', () => {
     expect(dataSource.query.mock.calls[0][0]).toMatch(
       /HAVING count\(\*\) FILTER \(WHERE t.status IN \('won', 'lost', 'void'\)\) > 0/,
     );
+  });
+});
+
+describe('TipstersService: QA round 3', () => {
+  const admin = user({ id: 'admin1' }, ['admin']);
+
+  describe('same team within 60 hours (H2)', () => {
+    it.each([
+      'Man Utd vs Liverpool',
+      'Man United v Liverpool FC',
+      'Manchester Untd vs Liverpool',
+      'Manchester United (ENG) vs Liverpool',
+      'Liverpool vs Everton',
+    ])('refuses "%s" next to Manchester United vs Liverpool', async (match) => {
+      const { svc, tipRepoInTx } = setup({
+        nearby: [{ match: 'Manchester United vs Liverpool' }],
+      });
+      const err = await svc
+        .postTip(user(), { ...validTip(), match })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect((err as Error).message).toMatch(
+        /^You already have a tip involving .+ around this time/,
+      );
+      expect(tipRepoInTx.save).not.toHaveBeenCalled();
+    });
+    it('names the team as typed in the new tip', async () => {
+      const { svc } = setup({
+        nearby: [{ match: 'Tottenham Hotspur vs Arsenal' }],
+      });
+      await expect(
+        svc.postTip(user(), { ...validTip(), match: 'Spurs vs Chelsea' }),
+      ).rejects.toThrow(
+        'You already have a tip involving Spurs around this time',
+      );
+    });
+    it('allows a different match for both teams', async () => {
+      const { svc, tipRepoInTx, manager } = setup({
+        nearby: [{ match: 'Manchester City vs Everton' }],
+      });
+      await svc.postTip(user(), {
+        ...validTip(),
+        match: 'Manchester United vs Liverpool',
+      });
+      expect(tipRepoInTx.save).toHaveBeenCalled();
+      const sql = manager.query.mock.calls
+        .map((c: unknown[]) => String(c[0]))
+        .find((q: string) => q.includes('SELECT match FROM tips'));
+      expect(sql).toContain("interval '60 hours'");
+    });
+  });
+
+  describe('per-user limits on edits, withdrawals, profile changes and applications (H1d)', () => {
+    it('edits: the 13th in a minute gets 429 before any check runs', async () => {
+      const { svc } = setup();
+      for (let i = 0; i < 12; i++)
+        await svc.updateTip(user(), TID, { reasoning: `Form note ${i}` });
+      await expect(
+        svc.updateTip(user(), TID, { reasoning: 'one more' }),
+      ).rejects.toMatchObject({ status: 429 });
+    });
+    it('profile changes: the 7th in a minute gets 429', async () => {
+      const { svc } = setup();
+      for (let i = 0; i < 6; i++)
+        await svc.updateMine(user(), { bio: `Ghana football ${i}` });
+      await expect(
+        svc.updateMine(user(), { bio: 'again' }),
+      ).rejects.toMatchObject({ status: 429 });
+    });
+    it('applications: the 6th in a minute gets 429', async () => {
+      const { svc, profiles } = setup({ profile: null });
+      const dto = {
+        handle: 'kofi_tips',
+        displayName: 'Kofi',
+        bio: 'Ghana football',
+        leagues: [],
+      };
+      for (let i = 0; i < 5; i++) {
+        profiles.findOne.mockResolvedValueOnce(null);
+        await svc.apply(user(), dto).catch(() => undefined);
+      }
+      await expect(svc.apply(user(), dto)).rejects.toMatchObject({
+        status: 429,
+      });
+    });
+  });
+
+  it('odds can only be corrected before the tip is settled (L2)', async () => {
+    const { svc } = setup({ ownTip: tipRow({ status: TipStatus.WON }) });
+    await expect(svc.correctOdds(admin, TID, 1.6, 'price')).rejects.toThrow(
+      /already settled/,
+    );
+  });
+
+  describe('hide reasoning (M3)', () => {
+    it('hides the reasoning, logs it with the reason', async () => {
+      const { svc, tipRepoInTx, tipEditRepo } = setup({
+        ownTip: tipRow({ reasoning: 'call me 0244 then 123456' }),
+      });
+      tipEditRepo.insert = jest.fn().mockResolvedValue({});
+      const r = await svc.hideReasoning(admin, TID, 'Phone number in the text');
+      expect(r.reasoningHiddenAt).toBeInstanceOf(Date);
+      expect(
+        tipRepoInTx.save.mock.calls[0][0].reasoningHiddenAt,
+      ).toBeInstanceOf(Date);
+      expect(tipEditRepo.insert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actor: 'admin',
+          reason: 'Phone number in the text',
+          changes: { reasoningHidden: { from: false, to: true } },
+        }),
+      );
+    });
+    it('refuses a second hide, a tip with no reasoning and a withdrawn tip', async () => {
+      const a = setup({
+        ownTip: tipRow({ reasoning: 'x', reasoningHiddenAt: new Date() }),
+      });
+      await expect(a.svc.hideReasoning(admin, TID, 'again')).rejects.toThrow(
+        /already hidden/,
+      );
+      const b = setup({ ownTip: tipRow({ reasoning: null }) });
+      await expect(b.svc.hideReasoning(admin, TID, 'why')).rejects.toThrow(
+        /no reasoning/,
+      );
+      const c = setup({
+        ownTip: tipRow({ reasoning: 'x', withdrawnAt: new Date() }),
+      });
+      await expect(c.svc.hideReasoning(admin, TID, 'why')).rejects.toThrow(
+        /withdrew/,
+      );
+      const d = setup({ ownTip: null });
+      await expect(
+        d.svc.hideReasoning(admin, TID, 'why'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+    it('the tipster cannot edit hidden reasoning', async () => {
+      const { svc } = setup({
+        ownTip: tipRow({ reasoning: 'x', reasoningHiddenAt: new Date() }),
+      });
+      await expect(
+        svc.updateTip(user(), TID, { reasoning: 'new text' }),
+      ).rejects.toThrow(/hid the reasoning/);
+    });
+    it('the public view shows no reasoning and no old reasoning text in the log', async () => {
+      const { svc, profiles, qb, manager } = setup();
+      profiles.findOne.mockResolvedValue(profile());
+      qb.getManyAndCount.mockResolvedValue([
+        [
+          tipRow({
+            status: TipStatus.WON,
+            reasoning: 'secret contact',
+            reasoningHiddenAt: new Date(),
+          }),
+        ],
+        1,
+      ]);
+      manager.query.mockImplementation(async (sql: string) =>
+        sql.includes('FROM tipster_tip_edits')
+          ? [
+              {
+                tipId: TID,
+                actor: 'tipster',
+                changes: {
+                  reasoning: { from: 'old text', to: 'secret contact' },
+                },
+                editedAt: new Date(),
+              },
+            ]
+          : [],
+      );
+      const page = await svc.getPublic('kofi_tips');
+      const all = JSON.stringify(page);
+      expect(all).not.toContain('secret contact');
+      expect(all).not.toContain('old text');
+      expect(all).toContain('"reasoningHidden":true');
+    });
+  });
+
+  it('settle checks find the same fixture under another spelling (H2)', async () => {
+    const { svc, tips, dataSource } = setup();
+    const kickoff = new Date('2027-01-10T15:00:00Z');
+    tips.find.mockResolvedValue([
+      tipRow({
+        match: 'Man Utd vs Liverpool',
+        kickoffTime: kickoff,
+        createdAt: new Date('2027-01-09T12:00:00Z'),
+        fixtureKey: 'liverpool | man utd',
+      }),
+    ]);
+    dataSource.query.mockResolvedValueOnce([
+      {
+        id: 'house1',
+        match: 'Manchester United v Liverpool FC',
+        // 40 hours later: a fake kickoff outside the old 36-hour window
+        kickoffTime: new Date('2027-01-12T07:00:00Z'),
+        tipsterId: null,
+        fixtureKey: null,
+      },
+      {
+        id: 'city',
+        match: 'Manchester City vs Liverpool',
+        kickoffTime: new Date('2027-01-10T12:00:00Z'),
+        tipsterId: null,
+        fixtureKey: null,
+      },
+    ]);
+    const r = await svc.settleChecks([TID]);
+    expect(r.data[0].flags.map((f) => [f.kind, f.source])).toEqual([
+      ['kickoff-differs', 'house'],
+    ]);
   });
 });

@@ -143,6 +143,11 @@ export class Tip {
   @Column({ type: 'timestamptz', nullable: true })
   oddsCorrectedAt!: Date | null;
 
+  /** Tipster tips: an admin hid the reasoning (logged; the public sees "Reasoning hidden by admin"). */
+  @ApiHideProperty()
+  @Column({ type: 'timestamptz', nullable: true })
+  reasoningHiddenAt!: Date | null;
+
   @ApiHideProperty()
   @ManyToOne(() => TipsterProfile, { onDelete: 'CASCADE', eager: false })
   @JoinColumn({

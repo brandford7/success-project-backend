@@ -26,6 +26,7 @@ import {
 import { parseQuickLine, type Draft, type Vocabulary } from './quick-parse';
 import { suggestStatus } from './settle-suggest';
 import { canonicalPick } from '../tips/markets';
+import { STRIKE_NOTE } from '../tipsters/tipsters.constants';
 import { createHash } from 'crypto';
 
 /** Splits "Home vs Away" (any separator the parser accepts) into team names. */
@@ -468,14 +469,20 @@ export class AdminTipsService {
               kickoffTime: Date;
               tipsterId: string | null;
               withdrawnAt: Date | null;
+              resultNotes: string | null;
             }>
           >(
-            `SELECT status, "kickoffTime", "tipsterId", "withdrawnAt" FROM tips WHERE id = $1 FOR UPDATE`,
+            `SELECT status, "kickoffTime", "tipsterId", "withdrawnAt", "resultNotes" FROM tips WHERE id = $1 FOR UPDATE`,
             [row.tipId],
           );
           if (!locked) return { error: 'Tip not found' } as const;
           if (locked.tipsterId && locked.withdrawnAt)
             return { error: 'The tipster withdrew this tip' } as const;
+          if (locked.tipsterId && locked.resultNotes?.startsWith(STRIKE_NOTE))
+            return {
+              error:
+                'This tip was voided with a strike: that is final and it cannot be settled again',
+            } as const;
           if (
             locked.tipsterId &&
             row.status !== 'void' &&
@@ -498,7 +505,9 @@ export class AdminTipsService {
             return locked.status === row.status
               ? ({ already: true } as const)
               : ({
-                  error: `Already settled as ${locked.status}; edit the tip to correct it`,
+                  error: locked.tipsterId
+                    ? `Already settled as ${locked.status}; correct it with the single settle on the settle page`
+                    : `Already settled as ${locked.status}; edit the tip to correct it`,
                 } as const);
           }
           await m.query(

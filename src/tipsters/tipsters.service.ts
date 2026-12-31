@@ -34,9 +34,14 @@ import {
   ODDS_MAX,
   ODDS_MIN,
   RANKED_MIN_SETTLED,
+  SAME_TEAM_WINDOW_HOURS,
+  STRIKE_NOTE,
   TIPSTERS_CACHE_TTL_MS,
   TIPSTERS_VERSION_KEY,
+  USER_APPLIES_PER_MINUTE,
+  USER_EDITS_PER_MINUTE,
   USER_POSTS_PER_MINUTE,
+  USER_PROFILE_CHANGES_PER_MINUTE,
   WITHDRAW_WINDOW_MS,
   type TipsterSort,
 } from './tipsters.constants';
@@ -64,6 +69,7 @@ import {
   type TipsterAggregate,
   type TipsterStats,
 } from './tipster-stats';
+import { fixtureTeamNames, sameFixture, sharedTeam } from './team-match';
 import type {
   AdminTipstersQueryDto,
   ApplyTipsterDto,
@@ -91,6 +97,8 @@ export interface TipsterTipView {
   editedAt: Date | null;
   /** When an admin set the odds to the real price, or null. */
   oddsCorrectedAt: Date | null;
+  /** An admin hid the reasoning: reasoning is null and old reasoning text is left out of the edit log. */
+  reasoningHidden: boolean;
   /** Every change after posting, oldest first: who, which field, old and new value. */
   edits: TipEditEntry[];
 }
@@ -149,6 +157,7 @@ const TIP_FIELDS = [
   'resultNotes',
   'createdAt',
   'oddsCorrectedAt',
+  'reasoningHiddenAt',
 ] as const;
 
 /** Unique per call in practice: milliseconds x 1000 + random 0-999 (stays below 2^53). */
@@ -157,9 +166,27 @@ const newGeneration = () =>
 /** Explicit, long life for the generation key (never 0 = the store's default ttl). */
 const VERSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** resultNotes prefix of a tip voided with a strike (also how a repeat strike is refused). */
-export const STRIKE_NOTE = 'Voided: posted after kick-off or wrong fixture.';
+export { STRIKE_NOTE };
 export const STRIKES_WARN_AT = 3;
+const USER_LIMITS = {
+  posts: {
+    max: USER_POSTS_PER_MINUTE,
+    message: 'Too many tips at once: wait a minute and try again',
+  },
+  edits: {
+    max: USER_EDITS_PER_MINUTE,
+    message: 'Too many changes at once: wait a minute and try again',
+  },
+  profile: {
+    max: USER_PROFILE_CHANGES_PER_MINUTE,
+    message: 'Too many profile changes at once: wait a minute and try again',
+  },
+  apply: {
+    max: USER_APPLIES_PER_MINUTE,
+    message: 'Too many attempts at once: wait a minute and try again',
+  },
+} as const;
+
 export const ONE_TIP_PER_MATCH =
   'You already posted a tip for this match: one tip per match, whatever the market (withdrawn tips count)';
 
@@ -173,6 +200,11 @@ type TipRow = Pick<Tip, (typeof TIP_FIELDS)[number]>;
 
 function toTipView(t: TipRow, edits: TipEditEntry[] = []): TipsterTipView {
   const own = edits.filter((e) => e.by === 'tipster');
+  const hidden = !!t.reasoningHiddenAt;
+  if (hidden)
+    edits = edits.map((e) =>
+      e.field === 'reasoning' ? { ...e, from: null, to: null } : e,
+    );
   return {
     id: t.id,
     match: t.match,
@@ -180,7 +212,7 @@ function toTipView(t: TipRow, edits: TipEditEntry[] = []): TipsterTipView {
     category: t.category,
     pick: t.pick,
     odds: Number(t.odds),
-    reasoning: t.reasoning ?? null,
+    reasoning: hidden ? null : (t.reasoning ?? null),
     kickoffTime: t.kickoffTime,
     status: t.status,
     homeScore: t.homeScore ?? null,
@@ -190,6 +222,7 @@ function toTipView(t: TipRow, edits: TipEditEntry[] = []): TipsterTipView {
     postedAt: t.createdAt,
     editedAt: own.length ? own[own.length - 1].at : null,
     oddsCorrectedAt: t.oddsCorrectedAt ?? null,
+    reasoningHidden: hidden,
     edits,
   };
 }
@@ -406,6 +439,7 @@ export class TipstersService {
         'Verify your email address before you apply: we use it to contact tipsters',
       );
     }
+    await this.userRateLimit(user.id, 'apply');
     const leagues = cleanLeagues(dto.leagues);
     const fields = {
       handle: dto.handle,
@@ -478,6 +512,7 @@ export class TipstersService {
   }
 
   async updateMine(user: User, dto: UpdateTipsterDto) {
+    await this.userRateLimit(user.id, 'profile');
     const p = await this.findByUser(user.id);
     if (!p) throw new NotFoundException('You have not applied to be a tipster');
     if (p.status === TipsterStatus.SUSPENDED)
@@ -608,7 +643,7 @@ export class TipstersService {
   private async assertOneTipPerMatch(
     m: EntityManager,
     tipsterId: string,
-    tip: { fixtureKey: string; kickoffTime: Date },
+    tip: { fixtureKey: string; match: string; kickoffTime: Date },
   ): Promise<void> {
     const rows = await m.query<unknown[]>(
       `SELECT 1 FROM tips
@@ -619,18 +654,53 @@ export class TipstersService {
       [tipsterId, tip.fixtureKey, tip.kickoffTime],
     );
     if (rows.length) throw new ConflictException(ONE_TIP_PER_MATCH);
+    await this.assertNoSameTeam(m, tipsterId, tip);
   }
 
-  /** Post attempts per user per minute (the controller throttle is per IP: users behind one carrier IP share it). */
-  private async userRateLimit(userId: string): Promise<void> {
-    const key = `tipsters:posts:${userId}:${Math.floor(Date.now() / 60_000)}`;
+  /**
+   * Same team within 60 hours: a tipster cannot post a second tip involving
+   * either team of this one while another of their tips with that team kicks
+   * off within 60 hours either side, whatever the spelling ("Man Utd",
+   * "Manchester United (ENG)", "Spurs" / "Tottenham": team-match.ts). Stops
+   * hedging one match under several names, and a fake kickoff a day or two
+   * away. Withdrawn tips count, as for the exact fixture (round 2): withdrawing
+   * a tip cannot be used to post the other side under another name.
+   */
+  private async assertNoSameTeam(
+    m: EntityManager,
+    tipsterId: string,
+    tip: { match: string; kickoffTime: Date },
+  ): Promise<void> {
+    const rows = await m.query<Array<{ match: string }>>(
+      `SELECT match FROM tips
+        WHERE "tipsterId" = $1
+          AND "kickoffTime" BETWEEN $2::timestamptz - interval '${SAME_TEAM_WINDOW_HOURS} hours'
+                                AND $2::timestamptz + interval '${SAME_TEAM_WINDOW_HOURS} hours'
+        LIMIT 200`,
+      [tipsterId, tip.kickoffTime],
+    );
+    for (const r of rows) {
+      const team = sharedTeam(tip.match, r.match);
+      if (team)
+        throw new ConflictException(
+          `You already have a tip involving ${team} around this time. One tip per team within ${SAME_TEAM_WINDOW_HOURS} hours (withdrawn tips count)`,
+        );
+    }
+  }
+
+  /**
+   * Attempts per user per minute (the controller throttle is per IP: users
+   * behind one carrier IP share it). Counted before any text check runs.
+   */
+  private async userRateLimit(
+    userId: string,
+    kind: keyof typeof USER_LIMITS = 'posts',
+  ): Promise<void> {
+    const { max, message } = USER_LIMITS[kind];
+    const key = `tipsters:${kind}:${userId}:${Math.floor(Date.now() / 60_000)}`;
     const n = ((await this.cache.get<number>(key)) ?? 0) + 1;
     await this.cache.set(key, n, 60_000);
-    if (n > USER_POSTS_PER_MINUTE)
-      throw new HttpException(
-        'Too many tips at once: wait a minute and try again',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
+    if (n > max) throw new HttpException(message, HttpStatus.TOO_MANY_REQUESTS);
   }
 
   private clean(dto: TipsterTipInput) {
@@ -755,9 +825,14 @@ export class TipstersService {
     dto: Partial<TipsterTipInput> & TipsterTipEditInput,
   ): Promise<OwnTipView> {
     const profile = await this.requireActive(user);
+    await this.userRateLimit(user.id, 'edits');
     const { saved, edits } = await this.dataSource.transaction(async (m) => {
       // lock check first, so a locked tip says "locked"
       const tip = await this.lockOwnTip(m, profile.id, id);
+      if (tip.reasoningHiddenAt)
+        throw new ConflictException(
+          'An admin hid the reasoning on this tip: it cannot be edited',
+        );
       this.assertFixedFields(tip, dto);
       const r = checkTipsterEdit(
         {
@@ -765,6 +840,8 @@ export class TipstersService {
           pick: tip.pick,
           odds: Number(tip.odds),
           reasoning: tip.reasoning ?? null,
+          match: tip.match,
+          league: tip.league,
         },
         { pick: dto.pick, odds: dto.odds, reasoning: dto.reasoning },
       );
@@ -822,6 +899,7 @@ export class TipstersService {
    */
   async withdrawTip(user: User, id: string): Promise<{ withdrawnAt: Date }> {
     const profile = await this.requireActive(user);
+    await this.userRateLimit(user.id, 'edits');
     const at = await this.dataSource.transaction(async (m) => {
       const tip = await this.lockOwnTip(m, profile.id, id);
       const now = new Date();
@@ -1110,6 +1188,8 @@ export class TipstersService {
       recentTips: recent.map((t) => ({
         ...toOwnTipView(t, new Date(), edits.get(t.id) ?? []),
         withdrawnAt: t.withdrawnAt ?? null,
+        // the admin still sees what was hidden
+        hiddenReasoning: t.reasoningHiddenAt ? (t.reasoning ?? null) : null,
       })),
       profileEdits: profileEdits.map((e) => ({
         field: e.field,
@@ -1325,6 +1405,10 @@ export class TipstersService {
         throw new NotFoundException('Tipster tip not found');
       if (tip.withdrawnAt)
         throw new ConflictException('The tipster withdrew this tip');
+      if (tip.status !== TipStatus.PENDING)
+        throw new ConflictException(
+          'This tip is already settled: odds can only be corrected before it is settled',
+        );
       const next = Math.round(Number(odds) * 100) / 100;
       if (!Number.isFinite(next) || next < ODDS_MIN || next > ODDS_MAX)
         throw new BadRequestException(
@@ -1356,10 +1440,49 @@ export class TipstersService {
   }
 
   /**
+   * Hide the reasoning of a tipster tip (contact details, hype or abuse the
+   * filters missed). Logged with the reason in the edit log; the public tip
+   * shows "Reasoning hidden by admin" and the edit log leaves out old
+   * reasoning text. The tipster cannot edit it afterwards.
+   */
+  async hideReasoning(admin: User, tipId: string, reason: string) {
+    const out = await this.dataSource.transaction(async (m) => {
+      const repo = m.getRepository(Tip);
+      const tip = await repo.findOne({
+        where: { id: tipId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!tip || !tip.tipsterId)
+        throw new NotFoundException('Tipster tip not found');
+      if (tip.withdrawnAt)
+        throw new ConflictException('The tipster withdrew this tip');
+      if (tip.reasoningHiddenAt)
+        throw new ConflictException('The reasoning is already hidden');
+      if (!tip.reasoning)
+        throw new BadRequestException('This tip has no reasoning to hide');
+      tip.reasoningHiddenAt = new Date();
+      await repo.save(tip);
+      await m.getRepository(TipsterTipEdit).insert({
+        tipId: tip.id,
+        tipsterId: tip.tipsterId,
+        actor: 'admin',
+        reason: reason.trim().slice(0, 400),
+        changes: { reasoningHidden: { from: false, to: true } },
+      });
+      void admin;
+      return { tipId: tip.id, reasoningHiddenAt: tip.reasoningHiddenAt };
+    });
+    await this.invalidate(true);
+    return out;
+  }
+
+  /**
    * Checks for the settle page, per tipster tip: the posted time, the kickoff
    * the tipster gave, and warnings when another source (a house tip or another
    * tipster) has the same fixture with a different kickoff, or a kickoff within
-   * 2 hours of the posted time (or before it).
+   * 2 hours of the posted time (or before it). "The same fixture" is the same
+   * fixture key, or both teams the same under another spelling (team-match.ts),
+   * within 60 hours.
    */
   async settleChecks(ids: string[]) {
     const uniq = [...new Set(ids)].slice(0, 200);
@@ -1377,8 +1500,9 @@ export class TipstersService {
     });
     if (!tips.length) return { data: [] };
     const times = tips.map((t) => new Date(t.kickoffTime).getTime());
-    const from = new Date(Math.min(...times) - 2 * 86_400_000);
-    const to = new Date(Math.max(...times) + 2 * 86_400_000);
+    const windowMs = SAME_TEAM_WINDOW_HOURS * 3_600_000;
+    const from = new Date(Math.min(...times) - windowMs);
+    const to = new Date(Math.max(...times) + windowMs);
     const others = await this.dataSource.query<
       Array<{
         id: string;
@@ -1395,10 +1519,12 @@ export class TipstersService {
     const keyed = others.map((o) => ({
       ...o,
       key: o.fixtureKey ?? fixtureKey(o.match),
+      teams: fixtureTeamNames(o.match),
       at: new Date(o.kickoffTime).getTime(),
     }));
     const data = tips.map((t) => {
       const key = t.fixtureKey ?? fixtureKey(t.match);
+      const teams = fixtureTeamNames(t.match);
       const kickoff = new Date(t.kickoffTime).getTime();
       const posted = new Date(t.createdAt).getTime();
       const flags: Array<{
@@ -1407,8 +1533,9 @@ export class TipstersService {
         kickoffTime: Date;
       }> = [];
       for (const o of keyed) {
-        if (o.id === t.id || !key || o.key !== key) continue;
-        if (Math.abs(o.at - kickoff) > 36 * 3_600_000) continue; // another meeting
+        if (o.id === t.id) continue;
+        if (Math.abs(o.at - kickoff) > windowMs) continue; // another meeting
+        if (!(key && o.key === key) && !sameFixture(teams, o.teams)) continue;
         const source = o.tipsterId ? 'tipster' : 'house';
         if (o.at !== kickoff)
           flags.push({

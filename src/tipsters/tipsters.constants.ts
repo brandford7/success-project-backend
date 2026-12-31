@@ -57,8 +57,17 @@ export const WITHDRAW_WINDOW_MS = 10 * 60_000;
 /** Another source's kickoff this close to the posted time flags the tip for the settle check. */
 export const LATE_POST_FLAG_MS = 2 * 3_600_000;
 
-/** Per-user post attempts per minute (on top of the per-IP throttle). */
+/** Per-user attempts per minute (on top of the per-IP throttle): posts, reasoning edits and withdrawals, profile changes, applications. */
 export const USER_POSTS_PER_MINUTE = 12;
+export const USER_EDITS_PER_MINUTE = 12;
+export const USER_PROFILE_CHANGES_PER_MINUTE = 6;
+export const USER_APPLIES_PER_MINUTE = 5;
+
+/** A tipster cannot have two tips with the same team kicking off within this many hours of each other. */
+export const SAME_TEAM_WINDOW_HOURS = 60;
+
+/** resultNotes prefix of a tip voided with a strike (also how a repeat strike or a re-settle is refused). */
+export const STRIKE_NOTE = 'Voided: posted after kick-off or wrong fixture.';
 
 /** The markets tipsters can use in stage 1: category -> picks (canonical labels, tips/markets.ts). */
 export const TIPSTER_MARKETS: Record<string, readonly string[]> = {

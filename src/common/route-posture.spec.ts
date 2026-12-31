@@ -140,7 +140,7 @@ describe('route posture', () => {
     const admin = all.filter((r) =>
       r.id.startsWith('AdminTipstersController.'),
     );
-    expect(admin.length).toBe(11);
+    expect(admin.length).toBe(12);
     for (const r of admin) {
       expect(r.isPublic).toBe(false);
       expect(r.roles).toContain('admin');

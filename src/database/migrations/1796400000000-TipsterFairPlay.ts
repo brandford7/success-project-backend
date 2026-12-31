@@ -1,5 +1,44 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
-import { fixtureKey } from '../../tipsters/tipster-text';
+
+/**
+ * The fixture key as it was when this migration was written, frozen here so
+ * the backfill does not change when the live text filter changes
+ * (tipsters/tipster-text.ts fixtureKey). Lower case, invisible characters,
+ * accents and apostrophes removed, any script's digits as ASCII, "vs" / "v" /
+ * "-" / "x" as the separator, dots and FC / AFC / CF / SC / The dropped,
+ * either team order.
+ */
+function frozenFixtureKey(match: string): string | null {
+  let s = String(match ?? '')
+    .normalize('NFKC')
+    .replace(/\p{Cf}/gu, '');
+  s = s.replace(/\p{Nd}/gu, (ch) => {
+    if (ch >= '0' && ch <= '9') return ch;
+    const cp = ch.codePointAt(0)!;
+    let v = 0;
+    while (v < 9 && /\p{Nd}/u.test(String.fromCodePoint(cp - v - 1))) v++;
+    return String(v);
+  });
+  s = s
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/['\u2018\u2019\u02BC`]/g, '');
+  const parts = s.split(/\s+(?:vs?\.?|x|-|\u2013|\u2014)\s+/);
+  if (parts.length !== 2) return null;
+  const affixes = new Set(['fc', 'afc', 'cf', 'sc', 'the']);
+  const team = (p: string) =>
+    p
+      .replace(/\./g, '')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w && !affixes.has(w))
+      .join(' ');
+  const a = team(parts[0]);
+  const b = team(parts[1]);
+  if (!a || !b || a === b) return null;
+  return [a, b].sort().join(' | ');
+}
 
 /**
  * Tipster fair play (second QA pass):
@@ -14,6 +53,10 @@ import { fixtureKey } from '../../tipsters/tipster-text';
  *   for admin review like the display name.
  * Backfill: the key of every existing tipster tip; a later duplicate of the
  * same fixture and day keeps a NULL key so the unique index can be built.
+ *
+ * Rolling back is refused while any tip is withdrawn: down() drops
+ * withdrawnAt, which would publish those tips again as live tips. Delete the
+ * withdrawn tips first if a rollback is really needed.
  */
 export class TipsterFairPlay1796400000000 implements MigrationInterface {
   name = 'TipsterFairPlay1796400000000';
@@ -43,7 +86,7 @@ export class TipsterFairPlay1796400000000 implements MigrationInterface {
     )) as Array<{ id: string; tipsterId: string; match: string; day: string }>;
     const seen = new Set<string>();
     for (const r of rows) {
-      const key = fixtureKey(r.match);
+      const key = frozenFixtureKey(r.match);
       if (!key) continue;
       const slot = `${r.tipsterId}|${key}|${r.day}`;
       if (seen.has(slot)) continue;
@@ -64,6 +107,13 @@ export class TipsterFairPlay1796400000000 implements MigrationInterface {
   }
 
   public async down(q: QueryRunner): Promise<void> {
+    const [{ n }] = (await q.query(
+      `SELECT count(*)::int AS n FROM "tips" WHERE "withdrawnAt" IS NOT NULL`,
+    )) as Array<{ n: number }>;
+    if (n > 0)
+      throw new Error(
+        `TipsterFairPlay rollback refused: ${n} withdrawn tipster tip(s) would be published again once withdrawnAt is dropped. Delete them first if the rollback is really needed.`,
+      );
     await q.query(`DROP INDEX IF EXISTS "IDX_tips_fixture_key"`);
     await q.query(`DROP INDEX IF EXISTS "UQ_tips_tipster_fixture"`);
     await q.query(

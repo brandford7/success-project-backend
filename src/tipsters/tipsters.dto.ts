@@ -255,6 +255,9 @@ export class ReasonDto {
 /** Void a tipster tip as posted after kick-off or for a wrong fixture (records a strike). */
 export class StrikeDto extends ReasonDto {}
 
+/** Hide the reasoning of a tipster tip (logged; the public sees "Reasoning hidden by admin"). */
+export class HideReasoningDto extends ReasonDto {}
+
 /** Set a tipster tip's odds to the real market price, with the reason. */
 export class CorrectOddsDto extends ReasonDto {
   @Type(() => Number)

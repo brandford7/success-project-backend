@@ -17,6 +17,7 @@ import { TipstersService } from './tipsters.service';
 import {
   AdminTipstersQueryDto,
   CorrectOddsDto,
+  HideReasoningDto,
   ReasonDto,
   SettleChecksDto,
   StrikeDto,
@@ -155,6 +156,21 @@ export class AdminTipstersController {
     @Body() dto: CorrectOddsDto,
   ) {
     return this.svc.correctOdds(admin, tipId, dto.odds, dto.reason);
+  }
+
+  @Post('tips/:tipId/hide-reasoning')
+  @Roles('admin')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      '[admin] Hide the reasoning of a tipster tip (logged; shown as "Reasoning hidden by admin")',
+  })
+  hideReasoning(
+    @CurrentUser() admin: User,
+    @Param('tipId', new ParseUUIDPipe()) tipId: string,
+    @Body() dto: HideReasoningDto,
+  ) {
+    return this.svc.hideReasoning(admin, tipId, dto.reason);
   }
 
   @Post('tips/:tipId/strike')
