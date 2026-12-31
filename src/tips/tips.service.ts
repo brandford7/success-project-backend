@@ -21,6 +21,7 @@ import { LeaguesService } from '../league/league.service';
 import { UpdateTipStatusDto } from './dto/update-tip-status.dto';
 import { GamificationService } from '../gamification/gamification.service';
 import { canonicalPick } from './markets';
+import { profitStats, type ProfitStats, type SettledTipRow } from './tip-stats';
 import {
   TIP_MARKETS,
   isTipMarket,
@@ -685,25 +686,43 @@ export class TipsService {
     return this.stripCreator(tip);
   }
 
-  async getStatistics() {
+  /**
+   * Public statistics: counts and win rate (unchanged shape) plus `profit`,
+   * flat 1-unit stake profit, ROI, average odds and form, overall, split by
+   * free and VIP, and month by month (see tip-stats.ts). Published house tips
+   * only; VIP tips appear as totals only, never their picks. Cached under the
+   * tips version key, so any tip write (incl. settlement) refreshes it.
+   */
+  async getStatistics(): Promise<TipStatistics> {
     const key = `tips:stats:${await this.version()}`;
-    const hit = await this.cache.get<Record<string, number>>(key);
+    const hit = await this.cache.get<TipStatistics>(key);
     if (hit) return hit;
 
     // One grouped query instead of five separate COUNTs.
-    const rows = await this.tipRepository
-      .createQueryBuilder('tip')
-      .select('tip.status', 'status')
-      .addSelect('COUNT(*)::int', 'count')
-      .where(TipsService.PUBLISHED_SQL)
-      .groupBy('tip.status')
-      .getRawMany<{ status: TipStatus; count: number }>();
+    const [rows, settledRows] = await Promise.all([
+      this.tipRepository
+        .createQueryBuilder('tip')
+        .select('tip.status', 'status')
+        .addSelect('COUNT(*)::int', 'count')
+        .where(TipsService.PUBLISHED_SQL)
+        .groupBy('tip.status')
+        .getRawMany<{ status: TipStatus; count: number }>(),
+      this.tipRepository
+        .createQueryBuilder('tip')
+        .select('tip.status', 'status')
+        .addSelect('tip.odds', 'odds')
+        .addSelect('tip.isVip', 'isVip')
+        .addSelect('tip.kickoffTime', 'kickoffTime')
+        .where('tip.status IN (:...settled)', { settled: SETTLED })
+        .andWhere(TipsService.PUBLISHED_SQL)
+        .getRawMany<SettledTipRow>(),
+    ]);
 
     const by = (s: TipStatus) => rows.find((r) => r.status === s)?.count ?? 0;
     const won = by(TipStatus.WON);
     const lost = by(TipStatus.LOST);
     const settled = won + lost;
-    const result = {
+    const result: TipStatistics = {
       total: rows.reduce((a, r) => a + r.count, 0),
       won,
       lost,
@@ -711,8 +730,9 @@ export class TipsService {
       voided: by(TipStatus.VOID),
       settled,
       winRate: settled > 0 ? Number(((won / settled) * 100).toFixed(2)) : 0,
+      profit: profitStats(settledRows),
     };
-    await this.cache.set(key, result, 60_000);
+    await this.cache.set(key, result, 300_000);
     return result;
   }
 
@@ -771,6 +791,19 @@ export class TipsService {
 
 const DAY_MS = 86_400_000;
 const SETTLED: TipStatus[] = [TipStatus.WON, TipStatus.LOST, TipStatus.VOID];
+
+export interface TipStatistics {
+  total: number;
+  won: number;
+  lost: number;
+  pending: number;
+  voided: number;
+  /** won + lost */
+  settled: number;
+  winRate: number;
+  /** Flat 1-unit stake profit, overall / free / VIP / by month (tip-stats.ts). */
+  profit: ProfitStats;
+}
 
 export interface TipRecord {
   access: 'free' | 'all';

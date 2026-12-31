@@ -112,6 +112,12 @@ export class TipStatisticsDto {
   @ApiProperty() settled!: number;
   @ApiProperty({ example: 63.5, description: 'won / (won + lost) * 100' })
   winRate!: number;
+  @ApiProperty({
+    type: Object,
+    description:
+      'Flat 1-unit stake: { overall, free, vip } summaries (tips, won, lost, void, settled, winRate, profit, roi, avgOdds, form) and months[] (month, tips, won, lost, void, settled, winRate, profit, roi), newest first',
+  })
+  profit!: Record<string, unknown>;
 }
 
 // --- users (admin) ----------------------------------------------------------
