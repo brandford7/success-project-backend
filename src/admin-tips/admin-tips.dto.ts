@@ -274,6 +274,14 @@ export class SettleRowDto {
   @IsIn(['won', 'lost', 'void'])
   status?: 'won' | 'lost' | 'void';
 
+  @ApiPropertyOptional({
+    description:
+      'Tipster tips: the admin checked the real kickoff was after the tip was posted. Required for won/lost on a tipster tip.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  kickoffConfirmed?: boolean;
+
   @ApiPropertyOptional({ maxLength: 500 })
   @IsOptional()
   @IsString()

@@ -463,11 +463,29 @@ export class AdminTipsService {
         // Each row is its own atomic, idempotent transaction.
         const outcome = await this.dataSource.transaction(async (m) => {
           const [locked] = await m.query<
-            Array<{ status: string; kickoffTime: Date }>
-          >(`SELECT status, "kickoffTime" FROM tips WHERE id = $1 FOR UPDATE`, [
-            row.tipId,
-          ]);
+            Array<{
+              status: string;
+              kickoffTime: Date;
+              tipsterId: string | null;
+              withdrawnAt: Date | null;
+            }>
+          >(
+            `SELECT status, "kickoffTime", "tipsterId", "withdrawnAt" FROM tips WHERE id = $1 FOR UPDATE`,
+            [row.tipId],
+          );
           if (!locked) return { error: 'Tip not found' } as const;
+          if (locked.tipsterId && locked.withdrawnAt)
+            return { error: 'The tipster withdrew this tip' } as const;
+          if (
+            locked.tipsterId &&
+            row.status !== 'void' &&
+            locked.status === (TipStatus.PENDING as string) &&
+            row.kickoffConfirmed !== true
+          )
+            return {
+              error:
+                'Confirm the real kickoff was after the tip was posted before settling a tipster tip',
+            } as const;
           if (
             row.status !== 'void' &&
             new Date(locked.kickoffTime) > new Date()
