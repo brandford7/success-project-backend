@@ -57,6 +57,8 @@ const TIP_COLUMNS = [
   'tip.isVip',
   'tip.publishAt',
   'tip.tipsterId',
+  // admins see a tipster tip's hidden reasoning, labelled as hidden
+  'tip.reasoningHiddenAt',
   'tip.createdAt',
   'tip.updatedAt',
 ];
@@ -824,6 +826,8 @@ export class TipsService {
     delete (tip as Partial<Tip>).createdById; // internal; response shape is unchanged
     delete (tip as Partial<Tip>).tipsterId; // internal; admins get `tipster` when joined
     if (!tip.tipster) delete (tip as Partial<Tip>).tipster;
+    // only set on tipster tips (admin views); house responses keep their shape
+    if (!tip.reasoningHiddenAt) delete (tip as Partial<Tip>).reasoningHiddenAt;
     return tip;
   }
 

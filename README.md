@@ -70,6 +70,28 @@ $ mau deploy
 
 With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
 
+## Rolling back past the tipster release (also in RAILWAY_SETUP.md)
+
+Read this before you redeploy backend code older than the tipster release (the first release with `TipsterProfiles` in its migrations).
+
+**Why:** tipster tips sit in the same `tips` table as house tips. The new code keeps them apart. Older code doesn't know tipsters exist, so it would show every tipster tip on the public tips pages as if it were your own tip. That includes withdrawn tips and reasoning an admin has hidden.
+
+**Before rolling back**, run this once on the production database (Railway, Postgres, Query tab):
+
+```sql
+UPDATE tips SET "publishAt" = '2100-01-01' WHERE "tipsterId" IS NOT NULL;
+```
+
+This moves every tipster tip's publish date to the year 2100. The old code already hides tips whose publish date is in the future, so they stay off the site. Nothing is deleted. Leave the database migrations alone: don't revert them.
+
+**When you roll forward again** (redeploy the tipster release or newer), undo it:
+
+```sql
+UPDATE tips SET "publishAt" = NULL WHERE "tipsterId" IS NOT NULL;
+```
+
+Tipster tips never use a publish date of their own, so setting it back to empty is safe. Tipster pages show them again straight away.
+
 ## Resources
 
 Check out a few resources that may come in handy when working with NestJS:

@@ -119,10 +119,10 @@ describe('lock window', () => {
     );
   });
   it('kickoff must be 5+ minutes away and at most 14 days ahead', () => {
-    expect(kickoffProblem(inMin(4), NOW)).toMatch(/5 minutes/);
-    expect(kickoffProblem(inMin(6), NOW)).toBeNull();
+    expect(kickoffProblem(inMin(5), NOW)).toMatch(/5 minutes/);
+    expect(kickoffProblem(inMin(10), NOW)).toBeNull();
     expect(kickoffProblem(inMin(14 * 24 * 60), NOW)).toBeNull();
-    expect(kickoffProblem(inMin(14 * 24 * 60 + 1), NOW)).toMatch(/14 days/);
+    expect(kickoffProblem(inMin(14 * 24 * 60 + 5), NOW)).toMatch(/14 days/);
     expect(kickoffProblem('not a date', NOW)).toMatch(/valid|time zone/);
   });
 });
@@ -207,7 +207,11 @@ describe('checkTipsterTip', () => {
     [{ match: 'Arsenal' }, /Home vs Away/],
     [{ match: 'Arsenal vs arsenal' }, /different/],
     [{ league: ' ' }, /League/],
-    [{ kickoffTime: inMin(3) }, /5 minutes/],
+    [{ kickoffTime: inMin(5) }, /5 minutes from now/],
+    [{ kickoffTime: inMin(3) }, /5-minute mark/],
+    [{ kickoffTime: '2027-03-10T17:01:00Z' }, /5-minute mark/],
+    [{ kickoffTime: '2027-03-10T17:05:30Z' }, /5-minute mark/],
+    [{ kickoffTime: '2027-03-10T22:32:00+05:30' }, /5-minute mark/],
     [{ odds: 25 }, /between/],
     [{ pick: 'Over 1.5', category: 'Full Time Goals' }, /Tipsters can post/],
     [{ reasoning: 'x'.repeat(1001) }, /1000/],
@@ -458,4 +462,20 @@ describe('editing a posted tip (H1)', () => {
       changes: {},
     });
   });
+});
+
+describe('kickoff on a 5-minute mark (QA4 M1)', () => {
+  it.each([
+    '2027-03-10T17:00:00Z',
+    '2027-03-10T17:05:00Z',
+    '2027-03-10T22:30:00+05:30',
+    '2027-03-10T22:45:00+05:45',
+  ])('%s is fine', (k) => expect(kickoffProblem(k, NOW)).toBeNull());
+  it.each([
+    '2027-03-10T17:01:00Z',
+    '2027-03-10T17:02:00Z',
+    '2027-03-10T17:00:01Z',
+  ])('%s is refused', (k) =>
+    expect(kickoffProblem(k, NOW)).toMatch(/5-minute mark/),
+  );
 });

@@ -333,3 +333,32 @@ describe('TipsService access control', () => {
     });
   });
 });
+
+describe('TipsService: hidden reasoning is labelled for admins (QA4 L2)', () => {
+  it('selects reasoningHiddenAt and keeps it on a tipster tip in an admin list', async () => {
+    const { service, qb } = build();
+    const hiddenAt = new Date('2027-01-05T10:00:00Z');
+    qb.getMany.mockResolvedValue([
+      {
+        id: 't1',
+        reasoning: 'call me',
+        reasoningHiddenAt: hiddenAt,
+        tipsterId: 'p1',
+      },
+      {
+        id: 't2',
+        reasoning: 'house text',
+        reasoningHiddenAt: null,
+        tipsterId: null,
+      },
+    ]);
+    const r: any = await service.findAll(
+      { source: 'tipster', page: 1, limit: 20 } as any,
+      user({ admin: true }),
+    );
+    expect(qb.select.mock.calls[0][0]).toContain('tip.reasoningHiddenAt');
+    const rows = r.data;
+    expect(rows[0].reasoningHiddenAt).toEqual(hiddenAt);
+    expect('reasoningHiddenAt' in rows[1]).toBe(false);
+  });
+});

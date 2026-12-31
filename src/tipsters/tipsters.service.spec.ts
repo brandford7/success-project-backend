@@ -4,7 +4,7 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { TipstersService } from './tipsters.service';
+import { TipstersService, sameKickoffGroups } from './tipsters.service';
 import {
   TipsterProfile,
   TipsterStatus,
@@ -16,7 +16,9 @@ import { User } from '../users/entities/user.entity';
 
 const PID = '22222222-2222-4222-8222-222222222222';
 const TID = '33333333-3333-4333-8333-333333333333';
-const inMin = (m: number) => new Date(Date.now() + m * 60_000);
+/** m minutes from now, rounded down to a 5-minute mark (kickoffs must sit on one) */
+const inMin = (m: number) =>
+  new Date(Math.floor((Date.now() + m * 60_000) / 300_000) * 300_000);
 
 function user(over: Partial<User> = {}, roles: string[] = ['user']): User {
   return Object.assign(new User(), {
@@ -1434,12 +1436,20 @@ describe('TipstersService: QA round 4', () => {
       const { svc, profiles, dataSource } = setup();
       profiles.findOne.mockResolvedValue(profile());
       dataSource.query.mockImplementation(async (sql: string) =>
-        sql.includes('HAVING count(*) >= 2')
+        sql.includes('SELECT match, "kickoffTime" FROM tips')
           ? [
               {
-                kickoffTime: kickoff,
-                count: '3',
-                matches: ['Manchester United vs Liverpool', 'MUN vs LIV', 'X'],
+                match: 'MUN vs LIV',
+                kickoffTime: new Date(kickoff.getTime() + 10 * 60_000),
+              },
+              {
+                match: 'The Red Devils vs The Reds',
+                kickoffTime: new Date(kickoff.getTime() + 5 * 60_000),
+              },
+              { match: 'Manchester United vs Liverpool', kickoffTime: kickoff },
+              {
+                match: 'Arsenal vs Chelsea',
+                kickoffTime: new Date(kickoff.getTime() + 3 * 3_600_000),
               },
             ]
           : [],
@@ -1448,14 +1458,121 @@ describe('TipstersService: QA round 4', () => {
       expect(d.sameKickoff).toEqual([
         {
           kickoffTime: kickoff,
+          lastKickoffTime: new Date(kickoff.getTime() + 10 * 60_000),
           count: 3,
-          matches: ['Manchester United vs Liverpool', 'MUN vs LIV', 'X'],
+          matches: [
+            'Manchester United vs Liverpool',
+            'The Red Devils vs The Reds',
+            'MUN vs LIV',
+          ],
         },
       ]);
       const sql = dataSource.query.mock.calls
         .map((c: any[]) => c[0] as string)
-        .find((s: string) => s.includes('HAVING'));
+        .find((s: string) =>
+          s.includes('SELECT match, "kickoffTime" FROM tips'),
+        );
       expect(sql).toContain('"withdrawnAt" IS NULL');
+    });
+  });
+
+  describe('near-identical kickoffs and duplicate warnings (QA4 M1, L1)', () => {
+    const kickoff = new Date('2027-01-10T17:00:00Z');
+    const at = (min: number) => new Date(kickoff.getTime() + min * 60_000);
+    const own = (id: string, match: string, min: number) => ({
+      id,
+      match,
+      kickoffTime: at(min),
+      tipsterId: PID,
+      fixtureKey: null,
+    });
+
+    it('17:00 / 17:05 / 17:15 own tips are flagged together', async () => {
+      const { svc, tips, dataSource } = setup();
+      tips.find.mockResolvedValue([
+        tipRow({
+          match: 'Manchester United vs Liverpool',
+          kickoffTime: kickoff,
+          createdAt: new Date('2027-01-09T12:00:00Z'),
+          fixtureKey: 'liverpool | manchester united',
+        }),
+      ]);
+      dataSource.query.mockResolvedValueOnce([
+        own(TID, 'Manchester United vs Liverpool', 0),
+        own('t2', 'The Red Devils vs The Reds', 5),
+        own('t3', 'MUN vs LIV', 15),
+        own('t4', 'Arsenal vs Chelsea', 16),
+      ]);
+      const r = await svc.settleChecks([TID]);
+      expect(r.data[0].flags).toContainEqual({
+        kind: 'same-kickoff',
+        source: 'own',
+        kickoffTime: kickoff,
+        count: 3,
+      });
+    });
+
+    it('own tips 20 minutes apart are not flagged', async () => {
+      const { svc, tips, dataSource } = setup();
+      tips.find.mockResolvedValue([
+        tipRow({ kickoffTime: kickoff, fixtureKey: 'arsenal | chelsea' }),
+      ]);
+      dataSource.query.mockResolvedValueOnce([
+        own(TID, 'Arsenal vs Chelsea', 0),
+        own('t2', 'Lazio vs Roma', 20),
+      ]);
+      const r = await svc.settleChecks([TID]);
+      expect(r.data[0].flags.some((f) => f.kind === 'same-kickoff')).toBe(
+        false,
+      );
+    });
+
+    it('several house tips with the same different kickoff give one warning line', async () => {
+      const { svc, tips, dataSource } = setup();
+      tips.find.mockResolvedValue([
+        tipRow({
+          match: 'Arsenal vs Chelsea',
+          kickoffTime: kickoff,
+          createdAt: new Date('2027-01-09T12:00:00Z'),
+          fixtureKey: 'arsenal | chelsea',
+        }),
+      ]);
+      const house = (id: string) => ({
+        id,
+        match: 'Arsenal vs Chelsea',
+        kickoffTime: at(120),
+        tipsterId: null,
+        fixtureKey: 'arsenal | chelsea',
+      });
+      dataSource.query.mockResolvedValueOnce([
+        house('h1'),
+        house('h2'),
+        house('h3'),
+        house('h4'),
+        house('h5'),
+        house('h6'),
+        house('h7'),
+        house('h8'),
+        house('h9'),
+      ]);
+      const r = await svc.settleChecks([TID]);
+      expect(r.data[0].flags).toEqual([
+        { kind: 'kickoff-differs', source: 'house', kickoffTime: at(120) },
+      ]);
+    });
+
+    it('sameKickoffGroups chains kickoffs 15 minutes apart, newest group first', () => {
+      const g = sameKickoffGroups([
+        { match: 'A vs B', kickoffTime: at(0) },
+        { match: 'C vs D', kickoffTime: at(15) },
+        { match: 'E vs F', kickoffTime: at(31) },
+        { match: 'G vs H', kickoffTime: at(600) },
+        { match: 'I vs J', kickoffTime: at(600) },
+      ]);
+      expect(g.map((x) => [x.count, x.matches])).toEqual([
+        [2, ['G vs H', 'I vs J']],
+        [2, ['A vs B', 'C vs D']],
+      ]);
     });
   });
 

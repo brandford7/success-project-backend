@@ -117,6 +117,45 @@ export interface TipEditEntry {
 /** Edit-log entries only admins see (the strike itself shows publicly as the void note). */
 const ADMIN_ONLY_EDIT_FIELDS = new Set(['strike']);
 
+/** Own live tips this close together count as one kickoff for the hedging check. */
+export const SAME_KICKOFF_WINDOW_MS = 15 * 60_000;
+
+export interface SameKickoffGroup {
+  /** first and last kickoff in the group (equal when every kickoff is identical) */
+  kickoffTime: Date;
+  lastKickoffTime: Date;
+  count: number;
+  matches: string[];
+}
+
+/**
+ * Groups a tipster's live tips whose kickoffs chain together in steps of 15
+ * minutes or less (17:00, 17:05, 17:15 form one group), newest group first.
+ * Only groups of two or more tips are returned.
+ */
+export function sameKickoffGroups(
+  tips: Array<{ match: string; kickoffTime: Date | string }>,
+): SameKickoffGroup[] {
+  const sorted = tips
+    .map((t) => ({ match: t.match, at: new Date(t.kickoffTime).getTime() }))
+    .sort((a, b) => a.at - b.at);
+  const groups: Array<typeof sorted> = [];
+  for (const t of sorted) {
+    const g = groups[groups.length - 1];
+    if (g && t.at - g[g.length - 1].at <= SAME_KICKOFF_WINDOW_MS) g.push(t);
+    else groups.push([t]);
+  }
+  return groups
+    .filter((g) => g.length >= 2)
+    .reverse()
+    .map((g) => ({
+      kickoffTime: new Date(g[0].at),
+      lastKickoffTime: new Date(g[g.length - 1].at),
+      count: g.length,
+      matches: g.map((t) => t.match),
+    }));
+}
+
 /** The tipster's own view of a tip: when it locks, until when it can be withdrawn. */
 export interface OwnTipView extends TipsterTipView {
   locksAt: Date;
@@ -199,7 +238,7 @@ export interface SettleFlag {
   /** house tip, another tipster, or this tipster's own other tip(s) */
   source: 'house' | 'tipster' | 'own';
   kickoffTime: Date;
-  /** same-kickoff: how many of the tipster's tips share this kickoff */
+  /** same-kickoff: how many of the tipster's live tips kick off within 15 minutes of this one (itself included) */
   count?: number;
 }
 
@@ -1214,16 +1253,15 @@ export class TipstersService {
       undefined,
       true,
     );
-    const sameKickoff = await this.dataSource.query<
-      Array<{ kickoffTime: Date; count: number; matches: string[] }>
+    const live = await this.dataSource.query<
+      Array<{ match: string; kickoffTime: Date }>
     >(
-      `SELECT "kickoffTime", count(*)::int AS count, array_agg(match ORDER BY "createdAt") AS matches
-         FROM tips
+      `SELECT match, "kickoffTime" FROM tips
         WHERE "tipsterId" = $1 AND "withdrawnAt" IS NULL
-        GROUP BY "kickoffTime" HAVING count(*) >= 2
-        ORDER BY "kickoffTime" DESC LIMIT 20`,
+        ORDER BY "kickoffTime" DESC LIMIT 500`,
       [p.id],
     );
+    const sameKickoff = sameKickoffGroups(live).slice(0, 20);
     const withdrawnCount = await this.tips.count({
       where: { tipsterId: p.id, withdrawnAt: Not(IsNull()) },
     });
@@ -1241,11 +1279,7 @@ export class TipstersService {
       user: user[0] ?? null,
       stats,
       /** two or more live tips at the identical kickoff: check for hedging under other names */
-      sameKickoff: sameKickoff.map((g) => ({
-        kickoffTime: g.kickoffTime,
-        count: Number(g.count),
-        matches: g.matches ?? [],
-      })),
+      sameKickoff,
       recentTips: recent.map((t) => ({
         ...toOwnTipView(t, new Date(), edits.get(t.id) ?? []),
         withdrawnAt: t.withdrawnAt ?? null,
@@ -1590,9 +1624,11 @@ export class TipstersService {
       const kickoff = new Date(t.kickoffTime).getTime();
       const posted = new Date(t.createdAt).getTime();
       const flags: SettleFlag[] = [];
-      // the tipster's own tips at the identical kickoff, whatever the names ("MUN vs LIV")
+      // the tipster's own live tips within 15 minutes of this kickoff, whatever the names ("MUN vs LIV")
       const sameKickoff = keyed.filter(
-        (o) => o.tipsterId === t.tipsterId && o.at === kickoff,
+        (o) =>
+          o.tipsterId === t.tipsterId &&
+          Math.abs(o.at - kickoff) <= SAME_KICKOFF_WINDOW_MS,
       ).length;
       if (sameKickoff >= 2)
         flags.push({
@@ -1623,12 +1659,20 @@ export class TipstersService {
             kickoffTime: new Date(o.at),
           });
       }
+      // one line per kind + source + kickoff (several house tips on one fixture said the same thing)
+      const seen = new Set<string>();
+      const unique = flags.filter((f) => {
+        const k = `${f.kind}|${f.source}|${f.kickoffTime.getTime()}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
       return {
         tipId: t.id,
         postedAt: t.createdAt,
         tipsterKickoff: t.kickoffTime,
-        flagged: flags.length > 0,
-        flags,
+        flagged: unique.length > 0,
+        flags: unique,
       };
     });
     return { data };

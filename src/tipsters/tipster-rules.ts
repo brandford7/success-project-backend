@@ -162,6 +162,16 @@ export function isRealDateTime(value: string): boolean {
   return d >= 1 && d <= daysInMonth;
 }
 
+/**
+ * Kickoffs sit on a 5-minute mark (17:00, 17:05, ..., seconds 0). Real
+ * fixtures always do, and it stops a hedge from dodging the same-kickoff
+ * check with 17:00 / 17:01 / 17:02. Every time zone offset is a multiple of
+ * 15 minutes, so the check on UTC time is the same as on local time.
+ */
+export const KICKOFF_STEP_MS = 5 * 60_000;
+export const KICKOFF_STEP_MSG =
+  'Kickoff must be on a 5-minute mark, for example 17:00 or 17:05 (no seconds)';
+
 export function kickoffProblem(
   kickoff: unknown,
   now = new Date(),
@@ -173,6 +183,7 @@ export function kickoffProblem(
     typeof kickoff === 'string' || kickoff instanceof Date ? kickoff : NaN,
   );
   if (Number.isNaN(d.getTime())) return 'Kickoff must be a valid date and time';
+  if (d.getTime() % KICKOFF_STEP_MS !== 0) return KICKOFF_STEP_MSG;
   if (isLocked(d, now)) return 'Kickoff must be at least 5 minutes from now';
   if (d.getTime() - now.getTime() > MAX_AHEAD_MS)
     return 'Kickoff must be within the next 14 days';
