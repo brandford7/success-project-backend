@@ -249,8 +249,8 @@ export class TipsService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!tip) throw new NotFoundException(`Tip with ID ${id} not found`);
-      assertSettleAllowed(dto.status, tip.status, tip.kickoffTime);
       assertTipsterSettle(tip, dto.status, dto.kickoffConfirmed === true);
+      assertSettleAllowed(dto.status, tip.status, tip.kickoffTime);
       if (
         tip.status !== TipStatus.PENDING &&
         tip.status === dto.status &&
