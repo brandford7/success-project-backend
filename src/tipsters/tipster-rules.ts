@@ -18,13 +18,34 @@ import {
   bannedMessage,
   bannedPhrase,
   brandProblem,
+  cleanStoredText,
   contactProblem,
   displayNameStaffProblem,
+  fixtureKey,
   handleReserved,
   visibleAlnum,
+  zalgoProblem,
 } from './tipster-text';
 
-export { bannedMessage, bannedPhrase, contactProblem } from './tipster-text';
+export {
+  bannedMessage,
+  bannedPhrase,
+  brandProblem,
+  cleanStoredText,
+  contactProblem,
+  fixtureKey,
+} from './tipster-text';
+
+/** Every text check for tipster-written free text: stacked marks, promises, contact details, the site's name. */
+export function textProblem(
+  ...texts: Array<string | null | undefined>
+): string | null {
+  const z = zalgoProblem(...texts);
+  if (z) return z;
+  const banned = bannedPhrase(...texts);
+  if (banned) return bannedMessage(banned);
+  return contactProblem(...texts) ?? brandProblem(texts) ?? null;
+}
 
 /**
  * Pure rules for the tipster marketplace (no I/O), shared by the service and
@@ -53,7 +74,10 @@ export function displayNameProblem(name: unknown): string | null {
   if (visibleAlnum(n) < 2)
     return 'Display name needs at least 2 letters or numbers';
   return (
-    displayNameStaffProblem(n) ?? brandProblem(n) ?? contactProblem(n) ?? null
+    zalgoProblem(n) ??
+    displayNameStaffProblem(n) ??
+    brandProblem([n], { name: true }) ??
+    textProblem(n)
   );
 }
 
@@ -62,7 +86,7 @@ export function bioProblem(bio: unknown): string | null {
   if (typeof bio !== 'string') return 'Bio must be text';
   if (bio.trim().length > BIO_MAX)
     return `Bio must be ${BIO_MAX} characters or fewer`;
-  return brandProblem(bio) ?? contactProblem(bio) ?? null;
+  return textProblem(bio);
 }
 
 /** Trimmed, de-duplicated (case-insensitive) league list, empty names dropped. */
@@ -85,7 +109,7 @@ export function leaguesProblem(leagues: string[]): string | null {
     return `Choose at most ${LEAGUES_MAX} leagues`;
   if (leagues.some((l) => l.length > LEAGUE_MAX))
     return `League names must be ${LEAGUE_MAX} characters or fewer`;
-  return contactProblem(...leagues);
+  return textProblem(...leagues);
 }
 
 /** Locked = no more edits or deletes: kickoff is 5 minutes away or less (or past). */
@@ -107,11 +131,25 @@ export function hasZone(value: string): boolean {
   return ZONED_ISO.test(value.trim());
 }
 
+/** The calendar date and time in the string really exist (2027-02-30 or 24:00 do not roll over). */
+export function isRealDateTime(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/.exec(
+    value.trim(),
+  );
+  if (!m) return false;
+  const [y, mo, d, h, mi, se] = m.slice(1).map((x) => Number(x ?? 0));
+  if (mo < 1 || mo > 12 || h > 23 || mi > 59 || se > 59) return false;
+  const daysInMonth = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  return d >= 1 && d <= daysInMonth;
+}
+
 export function kickoffProblem(
   kickoff: unknown,
   now = new Date(),
 ): string | null {
   if (typeof kickoff === 'string' && !hasZone(kickoff)) return KICKOFF_ZONE_MSG;
+  if (typeof kickoff === 'string' && !isRealDateTime(kickoff))
+    return 'Kickoff must be a real date and time (that date does not exist)';
   const d = new Date(
     typeof kickoff === 'string' || kickoff instanceof Date ? kickoff : NaN,
   );
@@ -161,6 +199,7 @@ export interface TipsterTipInput {
 }
 
 export interface CleanTipsterTip {
+  fixtureKey: string;
   match: string;
   league: string;
   kickoffTime: Date;
@@ -175,21 +214,23 @@ export function checkTipsterTip(
   input: TipsterTipInput,
   now = new Date(),
 ): { tip: CleanTipsterTip } | { problem: string } {
-  const match = String(input.match ?? '')
+  const match = cleanStoredText(String(input.match ?? ''))
     .trim()
     .replace(/\s+/g, ' ');
-  const league = String(input.league ?? '')
+  const league = cleanStoredText(String(input.league ?? ''))
     .trim()
     .replace(/\s+/g, ' ');
-  const reasoning =
-    typeof input.reasoning === 'string' && input.reasoning.trim()
-      ? input.reasoning.trim()
-      : null;
+  const reasoning = cleanReasoning(input.reasoning);
   const mp =
     match.length > 200
       ? 'Match must be 200 characters or fewer'
       : matchProblem(match);
   if (mp) return { problem: mp };
+  const key = fixtureKey(match);
+  if (!key)
+    return {
+      problem: 'Write the match as "Home vs Away" with two different teams',
+    };
   if (!league) return { problem: 'League is required' };
   if (league.length > 100)
     return { problem: 'League must be 100 characters or fewer' };
@@ -203,12 +244,11 @@ export function checkTipsterTip(
     return {
       problem: `Reasoning must be ${REASONING_MAX} characters or fewer`,
     };
-  const banned = bannedPhrase(match, league, reasoning);
-  if (banned) return { problem: bannedMessage(banned) };
-  const contact = contactProblem(match, league, reasoning);
-  if (contact) return { problem: contact };
+  const tp = textProblem(match, league, reasoning);
+  if (tp) return { problem: tp };
   return {
     tip: {
+      fixtureKey: key,
       match,
       league,
       kickoffTime: new Date(input.kickoffTime),
@@ -220,6 +260,11 @@ export function checkTipsterTip(
   };
 }
 
+const cleanReasoning = (r: unknown): string | null =>
+  typeof r === 'string' && cleanStoredText(r).trim()
+    ? cleanStoredText(r).trim()
+    : null;
+
 export interface TipsterTipEdit {
   pick?: string;
   odds?: number;
@@ -227,9 +272,9 @@ export interface TipsterTipEdit {
 }
 
 /**
- * An edit may change only the pick (within the same market), the odds and the
- * reasoning. Match, league, kickoff and market are fixed once posted.
- * Returns the changed fields (old -> new) and the values to save.
+ * Only the reasoning can change after posting. Pick, market, odds (and match,
+ * league, kickoff) are fixed: sending them back unchanged is fine, a different
+ * value is refused. Returns the change (old -> new) and the value to save.
  */
 export function checkTipsterEdit(
   current: {
@@ -241,49 +286,35 @@ export function checkTipsterEdit(
   input: TipsterTipEdit,
 ):
   | {
-      next: { pick: string; odds: number; reasoning: string | null };
+      next: { reasoning: string | null };
       changes: Record<string, { from: unknown; to: unknown }>;
     }
   | { problem: string } {
-  let pick = current.pick;
+  const fixed: string[] = [];
   if (input.pick !== undefined) {
     const m = tipsterMarket(current.category, input.pick);
-    if ('problem' in m) return m;
-    if (m.category !== current.category)
-      return {
-        problem:
-          'The market cannot change after posting: delete the tip and post a new one',
-      };
-    pick = m.pick;
+    if ('problem' in m || m.pick !== current.pick) fixed.push('pick');
   }
-  let odds = Number(current.odds);
-  if (input.odds !== undefined) {
-    const op = oddsProblem(input.odds);
-    if (op) return { problem: op };
-    odds = Number(input.odds);
-  }
+  if (input.odds !== undefined && Number(input.odds) !== Number(current.odds))
+    fixed.push('odds');
+  if (fixed.length)
+    return {
+      problem: `The ${fixed.join(' and ')} cannot change after posting: only the reasoning can. Withdraw the tip within 10 minutes of posting if it is wrong`,
+    };
   let reasoning = current.reasoning ?? null;
   if (input.reasoning !== undefined) {
-    reasoning =
-      typeof input.reasoning === 'string' && input.reasoning.trim()
-        ? input.reasoning.trim()
-        : null;
+    reasoning = cleanReasoning(input.reasoning);
     if (reasoning && reasoning.length > REASONING_MAX)
       return {
         problem: `Reasoning must be ${REASONING_MAX} characters or fewer`,
       };
-    const banned = bannedPhrase(reasoning);
-    if (banned) return { problem: bannedMessage(banned) };
-    const contact = contactProblem(reasoning);
-    if (contact) return { problem: contact };
+    const tp = textProblem(reasoning);
+    if (tp) return { problem: tp };
   }
   const changes: Record<string, { from: unknown; to: unknown }> = {};
-  if (pick !== current.pick) changes.pick = { from: current.pick, to: pick };
-  if (odds !== Number(current.odds))
-    changes.odds = { from: Number(current.odds), to: odds };
   if (reasoning !== (current.reasoning ?? null))
     changes.reasoning = { from: current.reasoning ?? null, to: reasoning };
-  return { next: { pick, odds, reasoning }, changes };
+  return { next: { reasoning }, changes };
 }
 
 /** Start of the UTC day containing `now` (the daily cap resets at 00:00 UTC). */

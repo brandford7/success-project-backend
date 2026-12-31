@@ -198,6 +198,7 @@ export class TipsService {
       throw new BadRequestException('Tipster tips are always free');
     }
     const previousStatus = tip.status;
+    assertTipsterSettle(tip, rest.status ?? tip.status, false);
     if (kickoffTime) {
       const next = new Date(kickoffTime);
       // Moving a kickoff INTO the past is refused; other fields of a tip that
@@ -234,6 +235,7 @@ export class TipsService {
     const tip = await this.tipRepository.findOne({ where: { id } });
     if (!tip) throw new NotFoundException(`Tip with ID ${id} not found`);
     assertSettleAllowed(dto.status, tip.status, tip.kickoffTime);
+    assertTipsterSettle(tip, dto.status, dto.kickoffConfirmed === true);
 
     tip.status = dto.status;
     if (dto.resultNotes !== undefined) tip.resultNotes = dto.resultNotes;
@@ -382,6 +384,8 @@ export class TipsService {
     const source = sourceFor(query, showScheduled);
     if (source === 'house') qb.andWhere(TipsService.HOUSE_SQL);
     else if (source === 'tipster') qb.andWhere('tip.tipsterId IS NOT NULL');
+    // tips a tipster withdrew are gone from every list and the settle queue
+    if (source !== 'house') qb.andWhere('tip.withdrawnAt IS NULL');
     if (needsResultFor(query, showScheduled)) {
       qb.andWhere('tip.status = :needsStatus AND tip.kickoffTime <= now()', {
         needsStatus: TipStatus.PENDING,
@@ -905,6 +909,30 @@ function feedOrder(query: QueryTipsDto): 'ASC' | 'DESC' {
     return 'DESC';
   }
   return 'ASC';
+}
+
+/**
+ * Tipster tips: a withdrawn tip is never settled, and won/lost need the admin
+ * to confirm the real kickoff was after the tip was posted (the settle page
+ * asks; "posted after the match started" goes through the strike path).
+ */
+export function assertTipsterSettle(
+  tip: Pick<Tip, 'tipsterId' | 'withdrawnAt' | 'status'>,
+  next: TipStatus,
+  kickoffConfirmed: boolean,
+): void {
+  if (!tip.tipsterId) return;
+  if (tip.withdrawnAt)
+    throw new BadRequestException('The tipster withdrew this tip');
+  if (
+    next !== tip.status &&
+    (next === TipStatus.WON || next === TipStatus.LOST) &&
+    !kickoffConfirmed
+  ) {
+    throw new BadRequestException(
+      'Confirm the real kickoff was after the tip was posted before settling a tipster tip',
+    );
+  }
 }
 
 /**

@@ -406,36 +406,48 @@ describe('editing a posted tip (H1)', () => {
     odds: 1.85,
     reasoning: 'Old reason',
   };
-  it('changes pick within the market, odds and reasoning, and reports the changes', () => {
-    const r = checkTipsterEdit(current, {
-      pick: 'Draw',
-      odds: 3.2,
-      reasoning: 'New reason',
-    });
+  it('changes only the reasoning, and reports the change', () => {
+    const r = checkTipsterEdit(current, { reasoning: 'New reason' });
     expect(r).toEqual({
-      next: { pick: 'Draw', odds: 3.2, reasoning: 'New reason' },
-      changes: {
-        pick: { from: 'Home win', to: 'Draw' },
-        odds: { from: 1.85, to: 3.2 },
-        reasoning: { from: 'Old reason', to: 'New reason' },
-      },
+      next: { reasoning: 'New reason' },
+      changes: { reasoning: { from: 'Old reason', to: 'New reason' } },
     });
   });
-  it('refuses a pick from another market', () => {
+  it('refuses any change of pick or odds (H1b: fixed once posted)', () => {
+    expect(checkTipsterEdit(current, { pick: 'Draw' })).toEqual({
+      problem: expect.stringMatching(/pick cannot change/),
+    });
     expect(checkTipsterEdit(current, { pick: 'Over 2.5' })).toEqual({
-      problem: expect.stringMatching(/Tipsters can post|market cannot change/),
+      problem: expect.stringMatching(/pick cannot change/),
+    });
+    expect(checkTipsterEdit(current, { odds: 3.2 })).toEqual({
+      problem: expect.stringMatching(/odds cannot change/),
+    });
+    expect(checkTipsterEdit(current, { pick: 'Away win', odds: 2.1 })).toEqual({
+      problem: expect.stringMatching(/pick and odds/),
     });
   });
-  it('refuses odds above 10.00 and banned or contact wording', () => {
-    expect(checkTipsterEdit(current, { odds: 12 })).toEqual({
-      problem: expect.stringMatching(/between/),
-    });
+  it('accepts pick and odds sent back unchanged', () => {
+    expect(
+      checkTipsterEdit(current, {
+        pick: 'Home win',
+        odds: 1.85,
+        reasoning: 'x y z',
+      }),
+    ).toMatchObject({ next: { reasoning: 'x y z' } });
+  });
+  it('refuses banned, contact, brand or zalgo wording in the reasoning', () => {
     expect(checkTipsterEdit(current, { reasoning: 'sure win' })).toEqual({
       problem: expect.stringMatching(/sure win/),
     });
     expect(checkTipsterEdit(current, { reasoning: 'wa.me/1' })).toEqual({
       problem: expect.stringMatching(/contact/),
     });
+    expect(
+      checkTipsterEdit(current, {
+        reasoning: 'Official Success Secrets Bet VIP pick',
+      }),
+    ).toEqual({ problem: expect.any(String) });
   });
   it('no change -> no changes', () => {
     expect(checkTipsterEdit(current, { odds: 1.85 })).toMatchObject({

@@ -23,11 +23,11 @@ describe('TipstersController', () => {
   const ctrl = new TipstersController(svc);
   const u: any = { id: 'u1' };
 
-  it('list defaults to profit, page 1, 20 per page', async () => {
+  it('list defaults to win rate, page 1, 20 per page', async () => {
     await ctrl.list({});
-    expect(svc.listPublic).toHaveBeenCalledWith('profit', 1, 20);
-    await ctrl.list({ sort: 'winRate', page: 2, limit: 10 });
-    expect(svc.listPublic).toHaveBeenLastCalledWith('winRate', 2, 10);
+    expect(svc.listPublic).toHaveBeenCalledWith('winRate', 1, 20);
+    await ctrl.list({ sort: 'profit', page: 2, limit: 10 });
+    expect(svc.listPublic).toHaveBeenLastCalledWith('profit', 2, 10);
   });
 
   it('profile and own routes pass the caller through', async () => {

@@ -14,13 +14,21 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { User } from '../users/entities/user.entity';
 import { TipstersService } from './tipsters.service';
-import { AdminTipstersQueryDto, ReasonDto, StrikeDto } from './tipsters.dto';
+import {
+  AdminTipstersQueryDto,
+  CorrectOddsDto,
+  ReasonDto,
+  SettleChecksDto,
+  StrikeDto,
+} from './tipsters.dto';
 
 /**
  * Tipster review (global JwtAuthGuard + RolesGuard). @Roles('admin') on the
  * class and on every handler. Tipster tips are settled with the existing admin
  * settle endpoints (PATCH /tips/:id/status, POST /admin/tips/settle-bulk); the
- * queue is GET /tips?source=tipster&needsResult=true.
+ * queue is GET /tips?source=tipster&needsResult=true. Won/lost on a tipster
+ * tip needs kickoffConfirmed: true (the settle page asks whether the real
+ * kickoff was after posting); POST tips/checks gives the late-post warnings.
  */
 @ApiTags('admin')
 @ApiBearerAuth('access-token')
@@ -98,26 +106,55 @@ export class AdminTipstersController {
     return this.svc.reinstate(admin, id);
   }
 
-  @Post(':id/name/approve')
+  @Post(':id/changes/approve')
   @Roles('admin')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: '[admin] Approve a requested display-name change' })
-  approveName(
+  @ApiOperation({
+    summary: '[admin] Approve waiting profile changes (name, bio, leagues)',
+  })
+  approveChanges(
     @CurrentUser() admin: User,
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
-    return this.svc.reviewName(admin, id, true);
+    return this.svc.reviewChanges(admin, id, true);
   }
 
-  @Post(':id/name/reject')
+  @Post(':id/changes/reject')
   @Roles('admin')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: '[admin] Reject a requested display-name change' })
-  rejectName(
+  @ApiOperation({
+    summary: '[admin] Reject waiting profile changes (name, bio, leagues)',
+  })
+  rejectChanges(
     @CurrentUser() admin: User,
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
-    return this.svc.reviewName(admin, id, false);
+    return this.svc.reviewChanges(admin, id, false);
+  }
+
+  @Post('tips/checks')
+  @Roles('admin')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      '[admin] Settle checks for tipster tips: posted time, kickoff, late-post warnings',
+  })
+  settleChecks(@Body() dto: SettleChecksDto) {
+    return this.svc.settleChecks(dto.ids);
+  }
+
+  @Post('tips/:tipId/odds')
+  @Roles('admin')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: '[admin] Correct a tipster tip to the real odds (logged, shown)',
+  })
+  correctOdds(
+    @CurrentUser() admin: User,
+    @Param('tipId', new ParseUUIDPipe()) tipId: string,
+    @Body() dto: CorrectOddsDto,
+  ) {
+    return this.svc.correctOdds(admin, tipId, dto.odds, dto.reason);
   }
 
   @Post('tips/:tipId/strike')

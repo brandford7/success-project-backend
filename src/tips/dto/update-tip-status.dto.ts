@@ -1,6 +1,7 @@
 // dto/update-tip-status.dto.ts
 import { Type } from 'class-transformer';
 import {
+  IsBoolean,
   IsEnum,
   IsInt,
   IsOptional,
@@ -33,4 +34,12 @@ export class UpdateTipStatusDto {
   @Min(0)
   @Max(99)
   awayScore?: number;
+
+  /**
+   * Tipster tips only: the admin checked that the real kickoff was after the
+   * tip was posted. Required to settle a tipster tip as won or lost.
+   */
+  @IsOptional()
+  @IsBoolean()
+  kickoffConfirmed?: boolean;
 }

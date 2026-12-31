@@ -118,13 +118,30 @@ export class Tip {
    * NULL = a house tip (posted by an admin). Set = a tipster's own tip, shown
    * only on /tipsters pages and never in house lists, record or statistics.
    * Indexes (migration TipsterProfiles): partial (tipsterId, kickoffTime) and
-   * the duplicate guard on (tipsterId, lower(match), pick, kickoff UTC day).
+   * the one-tip-per-fixture guard on (tipsterId, fixtureKey, kickoff UTC day)
+   * (migration TipsterFairPlay).
    */
   @ApiHideProperty()
   @Index('IDX_tips_tipster_kickoff', { synchronize: false })
-  @Index('UQ_tips_tipster_dup', { synchronize: false })
+  @Index('UQ_tips_tipster_fixture', { synchronize: false })
   @Column({ type: 'uuid', nullable: true })
   tipsterId!: string | null;
+
+  /** Tipster tips: normalised "team a | team b" (tipster-text fixtureKey). */
+  @ApiHideProperty()
+  @Index('IDX_tips_fixture_key', { synchronize: false })
+  @Column({ type: 'varchar', length: 200, nullable: true })
+  fixtureKey!: string | null;
+
+  /** Tipster tips: withdrawn by the tipster (soft delete, hidden everywhere). */
+  @ApiHideProperty()
+  @Column({ type: 'timestamptz', nullable: true })
+  withdrawnAt!: Date | null;
+
+  /** Tipster tips: an admin set the odds to the real price (shown on the tip). */
+  @ApiHideProperty()
+  @Column({ type: 'timestamptz', nullable: true })
+  oddsCorrectedAt!: Date | null;
 
   @ApiHideProperty()
   @ManyToOne(() => TipsterProfile, { onDelete: 'CASCADE', eager: false })

@@ -1,5 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
-import { TipsService, assertSettleAllowed } from './tips.service';
+import {
+  TipsService,
+  assertSettleAllowed,
+  assertTipsterSettle,
+} from './tips.service';
 import { TipStatus } from './entities/tip.entity';
 import { User } from '../users/entities/user.entity';
 
@@ -99,5 +103,37 @@ describe('single create/update rules', () => {
         new Date(Date.now() - HOUR),
       ),
     ).not.toThrow();
+  });
+});
+
+describe('assertTipsterSettle (tipster tips)', () => {
+  const base = {
+    tipsterId: 'p1',
+    withdrawnAt: null,
+    status: TipStatus.PENDING,
+  };
+  it('house tips are not affected', () => {
+    expect(() =>
+      assertTipsterSettle({ ...base, tipsterId: null }, TipStatus.WON, false),
+    ).not.toThrow();
+  });
+  it('won or lost needs the kickoff confirmation; void does not', () => {
+    expect(() => assertTipsterSettle(base, TipStatus.WON, false)).toThrow(
+      /Confirm the real kickoff/,
+    );
+    expect(() => assertTipsterSettle(base, TipStatus.LOST, false)).toThrow();
+    expect(() => assertTipsterSettle(base, TipStatus.WON, true)).not.toThrow();
+    expect(() =>
+      assertTipsterSettle(base, TipStatus.VOID, false),
+    ).not.toThrow();
+  });
+  it('a withdrawn tip is never settled', () => {
+    expect(() =>
+      assertTipsterSettle(
+        { ...base, withdrawnAt: new Date() },
+        TipStatus.VOID,
+        true,
+      ),
+    ).toThrow(/withdrew/);
   });
 });

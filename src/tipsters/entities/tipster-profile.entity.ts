@@ -98,6 +98,14 @@ export class TipsterProfile {
   @Column({ type: 'varchar', length: 40, nullable: true })
   pendingDisplayName!: string | null;
 
+  /** A new bio waiting for admin review (the public keeps `bio` until approved). */
+  @Column({ type: 'varchar', length: 400, nullable: true })
+  pendingBio!: string | null;
+
+  /** New leagues waiting for admin review (the public keeps `leagues` until approved). */
+  @Column({ type: 'text', array: true, nullable: true })
+  pendingLeagues!: string[] | null;
+
   /** Tips voided by an admin as posted after kick-off or for a wrong fixture. */
   @Column({ type: 'int', default: 0 })
   strikes!: number;

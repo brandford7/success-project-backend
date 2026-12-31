@@ -48,8 +48,17 @@ export const DAILY_TIP_CAP = 10;
 export const ODDS_MIN = 1.1;
 export const ODDS_MAX = 10;
 
-/** Tipsters with fewer settled (won + lost) tips are listed after the ranked ones as "New". */
-export const RANKED_MIN_SETTLED = 10;
+/** Tipsters with fewer settled (won + lost) tips are listed after the ranked ones as "Not ranked yet". */
+export const RANKED_MIN_SETTLED = 20;
+
+/** A tipster may withdraw a tip only this soon after posting (and before the lock). */
+export const WITHDRAW_WINDOW_MS = 10 * 60_000;
+
+/** Another source's kickoff this close to the posted time flags the tip for the settle check. */
+export const LATE_POST_FLAG_MS = 2 * 3_600_000;
+
+/** Per-user post attempts per minute (on top of the per-IP throttle). */
+export const USER_POSTS_PER_MINUTE = 12;
 
 /** The markets tipsters can use in stage 1: category -> picks (canonical labels, tips/markets.ts). */
 export const TIPSTER_MARKETS: Record<string, readonly string[]> = {
@@ -58,7 +67,7 @@ export const TIPSTER_MARKETS: Record<string, readonly string[]> = {
   BTTS: ['Both teams to score: Yes', 'Both teams to score: No'],
 };
 
-export const TIPSTER_SORTS = ['profit', 'winRate', 'tips'] as const;
+export const TIPSTER_SORTS = ['winRate', 'profit', 'tips'] as const;
 export type TipsterSort = (typeof TIPSTER_SORTS)[number];
 
 export const TIPSTERS_CACHE_TTL_MS = 60_000;

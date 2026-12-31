@@ -1,7 +1,6 @@
 import {
   Body,
   Controller,
-  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -46,7 +45,7 @@ export class TipstersController {
       'Active tipsters with level-stake stats; ranked (10+ settled tips) first, then "New"',
   })
   list(@Query() q: ListTipstersQueryDto) {
-    return this.svc.listPublic(q.sort ?? 'profit', q.page ?? 1, q.limit ?? 20);
+    return this.svc.listPublic(q.sort ?? 'winRate', q.page ?? 1, q.limit ?? 20);
   }
 
   @Get('sitemap')
@@ -116,19 +115,20 @@ export class TipstersController {
     return this.svc.updateTip(user, id, dto);
   }
 
-  @Delete('me/tips/:id')
+  @Post('me/tips/:id/withdraw')
   @Roles('tipster')
   @ApiBearerAuth('access-token')
-  @HttpCode(HttpStatus.NO_CONTENT)
+  @HttpCode(HttpStatus.OK)
   @Throttle({ default: { limit: 60, ttl: 60_000 } })
   @ApiOperation({
-    summary: 'Delete my pending tip (until 5 minutes before kickoff)',
+    summary:
+      'Withdraw my tip (within 10 minutes of posting, before the lock; never deleted)',
   })
-  async deleteTip(
+  withdrawTip(
     @CurrentUser() user: User,
     @Param('id', new ParseUUIDPipe()) id: string,
-  ): Promise<void> {
-    await this.svc.deleteTip(user, id);
+  ) {
+    return this.svc.withdrawTip(user, id);
   }
 
   @Get(':handle')

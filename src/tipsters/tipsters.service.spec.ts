@@ -116,6 +116,7 @@ function setup(
   };
   const tips: any = {
     find: jest.fn().mockResolvedValue([]),
+    count: jest.fn().mockResolvedValue(0),
     createQueryBuilder: jest.fn(() => qb),
   };
   const tipRepoInTx: any = {
@@ -146,6 +147,13 @@ function setup(
         return [{ n: opts.postedToday ?? 0 }];
       if (sql.includes('SELECT 1 FROM tips'))
         return opts.duplicate ? [{ '?column?': 1 }] : [];
+      if (sql.includes('FROM tipster_tip_edits'))
+        return tipEditRepo.save.mock.calls.map((c: any[]) => ({
+          tipId: c[0].tipId,
+          actor: c[0].actor,
+          changes: c[0].changes,
+          editedAt: new Date(),
+        }));
       return [];
     }),
     getRepository: jest.fn((e: unknown) =>
@@ -395,18 +403,48 @@ describe('TipstersService: posting tips', () => {
     expect(manager.query.mock.calls[0][0]).toContain('pg_advisory_xact_lock');
   });
 
-  it('a duplicate (same match and pick) is a 409', async () => {
-    const { svc } = setup({ duplicate: true });
-    await expect(svc.postTip(tipster, validTip())).rejects.toThrow(
-      /already posted/,
+  it('a second tip on the same match (any market) is a 409 (H1a)', async () => {
+    const { svc, manager } = setup({ duplicate: true });
+    await expect(
+      svc.postTip(tipster, {
+        ...validTip(),
+        match: 'Chelsea FC v Arsenal',
+        category: 'BTTS',
+        pick: 'Both teams to score: Yes',
+      }),
+    ).rejects.toThrow(/one tip per match/);
+    const sql = manager.query.mock.calls
+      .map((c: unknown[]) => c)
+      .find((c: unknown[]) => String(c[0]).includes('SELECT 1 FROM tips'));
+    expect(sql[0]).toContain('"fixtureKey" = $2');
+    expect(sql[0]).not.toContain('pick');
+    expect(sql[1][1]).toBe('arsenal | chelsea');
+  });
+
+  it('saves the fixture key with the tip', async () => {
+    const { svc, tipRepoInTx } = setup();
+    await svc.postTip(tipster, {
+      ...validTip(),
+      match: 'Chelsea - Arsenal FC',
+    });
+    expect(tipRepoInTx.create.mock.calls[0][0].fixtureKey).toBe(
+      'arsenal | chelsea',
     );
+  });
+
+  it('per-user limit: post attempts per minute (not only per IP)', async () => {
+    const { svc } = setup();
+    let last: unknown;
+    for (let i = 0; i < 13; i++)
+      last = await svc.postTip(tipster, validTip()).catch((e) => e);
+    expect((last as { getStatus?: () => number }).getStatus?.()).toBe(429);
   });
 
   it('a duplicate caught by the unique index is also a 409', async () => {
     const { svc, tipRepoInTx } = setup();
     tipRepoInTx.save.mockRejectedValueOnce({
       code: '23505',
-      constraint: 'UQ_tips_tipster_dup',
+      constraint: 'UQ_tips_tipster_fixture',
     });
     await expect(svc.postTip(tipster, validTip())).rejects.toBeInstanceOf(
       ConflictException,
@@ -414,26 +452,39 @@ describe('TipstersService: posting tips', () => {
   });
 });
 
-describe('TipstersService: lock window on edit and delete', () => {
+describe('TipstersService: lock window, edits and withdrawing (H2)', () => {
   const tipster = user({}, ['user', 'tipster']);
+  const fresh = (over: Partial<Tip> = {}) =>
+    tipRow({ createdAt: new Date(Date.now() - 2 * 60_000), ...over });
 
-  it('edits a pending tip more than 5 minutes before kickoff', async () => {
+  it('edits the reasoning of a pending tip more than 5 minutes before kickoff', async () => {
     const { svc, tipRepoInTx } = setup();
-    const r = await svc.updateTip(tipster, TID, { odds: 2.1 });
-    expect(r.odds).toBe(2.1);
+    const r = await svc.updateTip(tipster, TID, { reasoning: 'Better form' });
+    expect(r.reasoning).toBe('Better form');
     expect(tipRepoInTx.findOne.mock.calls[0][0]).toMatchObject({
       where: { id: TID, tipsterId: PID },
       lock: { mode: 'pessimistic_write' },
     });
   });
 
+  it('pick and odds cannot change (H1b)', async () => {
+    const { svc, tipRepoInTx } = setup();
+    await expect(svc.updateTip(tipster, TID, { odds: 2.1 })).rejects.toThrow(
+      /odds cannot change/,
+    );
+    await expect(
+      svc.updateTip(tipster, TID, { pick: 'Away win' }),
+    ).rejects.toThrow(/pick cannot change/);
+    expect(tipRepoInTx.save).not.toHaveBeenCalled();
+  });
+
   it('locked from 5 minutes before kickoff, forever', async () => {
     for (const kickoff of [inMin(4), inMin(-60)]) {
-      const { svc } = setup({ ownTip: tipRow({ kickoffTime: kickoff }) });
+      const { svc } = setup({ ownTip: fresh({ kickoffTime: kickoff }) });
       await expect(svc.updateTip(tipster, TID, validTip())).rejects.toThrow(
         /locked/,
       );
-      await expect(svc.deleteTip(tipster, TID)).rejects.toThrow(/locked/);
+      await expect(svc.withdrawTip(tipster, TID)).rejects.toThrow(/locked/);
     }
   });
 
@@ -449,23 +500,43 @@ describe('TipstersService: lock window on edit and delete', () => {
   });
 
   it('a settled tip is locked even before kickoff (e.g. void)', async () => {
-    const { svc } = setup({ ownTip: tipRow({ status: TipStatus.VOID }) });
-    await expect(svc.deleteTip(tipster, TID)).rejects.toBeInstanceOf(
+    const { svc } = setup({ ownTip: fresh({ status: TipStatus.VOID }) });
+    await expect(svc.withdrawTip(tipster, TID)).rejects.toBeInstanceOf(
       ConflictException,
     );
   });
 
   it("another tipster's tip is not found", async () => {
     const { svc } = setup({ ownTip: null });
-    await expect(svc.deleteTip(tipster, TID)).rejects.toBeInstanceOf(
+    await expect(svc.withdrawTip(tipster, TID)).rejects.toBeInstanceOf(
       NotFoundException,
     );
   });
 
-  it('deletes an open tip', async () => {
-    const { svc, tipRepoInTx } = setup();
-    await svc.deleteTip(tipster, TID);
-    expect(tipRepoInTx.delete).toHaveBeenCalledWith({ id: TID });
+  it('withdraws within 10 minutes of posting: a soft delete, never a DELETE', async () => {
+    const { svc, tipRepoInTx } = setup({ ownTip: fresh() });
+    const r = await svc.withdrawTip(tipster, TID);
+    expect(r.withdrawnAt).toBeInstanceOf(Date);
+    expect(tipRepoInTx.save.mock.calls[0][0].withdrawnAt).toBeInstanceOf(Date);
+    expect(tipRepoInTx.delete).not.toHaveBeenCalled();
+  });
+
+  it('refuses to withdraw more than 10 minutes after posting', async () => {
+    const { svc, tipRepoInTx } = setup({
+      ownTip: tipRow({ createdAt: new Date(Date.now() - 11 * 60_000) }),
+    });
+    await expect(svc.withdrawTip(tipster, TID)).rejects.toThrow(
+      /within 10 minutes/,
+    );
+    expect(tipRepoInTx.save).not.toHaveBeenCalled();
+  });
+
+  it('a withdrawn tip cannot be edited or withdrawn again', async () => {
+    const { svc } = setup({ ownTip: fresh({ withdrawnAt: new Date() }) });
+    await expect(
+      svc.updateTip(tipster, TID, { reasoning: 'x y z' }),
+    ).rejects.toThrow(/withdrew/);
+    await expect(svc.withdrawTip(tipster, TID)).rejects.toThrow(/withdrew/);
   });
 });
 
@@ -497,7 +568,61 @@ describe('TipstersService: public pages', () => {
       bio: expect.any(String),
       leagues: ['Premier League'],
       memberSince: expect.any(Date),
+      withdrawnCount: 0,
     });
+  });
+
+  it('a page past the end is a 404 (page 1 always exists)', async () => {
+    const { svc, qb } = setup();
+    qb.getManyAndCount.mockResolvedValue([[], 25]);
+    await expect(svc.getPublic('kofi_tips', 3, 20)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    await expect(svc.getPublic('kofi_tips', 2, 20)).resolves.toBeTruthy();
+    qb.getManyAndCount.mockResolvedValue([[], 0]);
+    await expect(svc.getPublic('kofi_tips', 1, 20)).resolves.toBeTruthy();
+  });
+
+  it('public tips carry the edit log and the admin odds correction', async () => {
+    const { svc, tips, dataSource } = setup();
+    tips.find.mockImplementation(async (o: any) =>
+      o?.where?.status === TipStatus.PENDING
+        ? [tipRow({ oddsCorrectedAt: new Date('2027-01-05') })]
+        : [],
+    );
+    dataSource.manager.query.mockImplementation(async (sql: string) =>
+      sql.includes('FROM tipster_tip_edits')
+        ? [
+            {
+              tipId: TID,
+              actor: 'tipster',
+              changes: { reasoning: { from: 'a', to: 'b' } },
+              editedAt: new Date('2027-01-04'),
+            },
+            {
+              tipId: TID,
+              actor: 'admin',
+              changes: { odds: { from: 2.5, to: 1.85 } },
+              editedAt: new Date('2027-01-05'),
+            },
+          ]
+        : [],
+    );
+    const r: any = await svc.getPublic('kofi_tips');
+    expect(r.upcoming[0].oddsCorrectedAt).toEqual(new Date('2027-01-05'));
+    expect(r.upcoming[0].editedAt).toEqual(new Date('2027-01-04'));
+    expect(r.upcoming[0].edits).toEqual([
+      {
+        by: 'tipster',
+        field: 'reasoning',
+        from: 'a',
+        to: 'b',
+        at: expect.any(Date),
+      },
+      { by: 'admin', field: 'odds', from: 2.5, to: 1.85, at: expect.any(Date) },
+    ]);
+    // the admin's reason stays internal
+    expect(JSON.stringify(r)).not.toContain('reason"');
   });
 
   it('list: ranked rows get a rank, "New" rows do not; results are cached', async () => {
@@ -518,7 +643,7 @@ describe('TipstersService: public pages', () => {
     });
     dataSource.query.mockImplementation(async (sql: string) => {
       if (sql.includes('WITH agg'))
-        return [row('ranked', 8, 4), row('newbie', 2, 0)];
+        return [row('ranked', 14, 6), row('newbie', 2, 0)];
       if (sql.includes('LEFT JOIN LATERAL')) return [{ total: 2, ranked: 1 }];
       if (sql.includes('row_number()'))
         return [
@@ -537,9 +662,23 @@ describe('TipstersService: public pages', () => {
     const calls = dataSource.query.mock.calls.length;
     await svc.listPublic('profit', 1, 20);
     expect(dataSource.query.mock.calls.length).toBe(calls);
-    // the aggregate only reads active tipsters
+    // the aggregate only reads active tipsters and leaves withdrawn tips out
     expect(dataSource.query.mock.calls[0][0]).toContain(
       `WHERE tp.status = 'active'`,
+    );
+    expect(dataSource.query.mock.calls[0][0]).toContain(
+      `t."withdrawnAt" IS NULL`,
+    );
+  });
+
+  it('ranking needs 20 settled tips and sorts by win rate by default (H1c)', async () => {
+    const { svc, dataSource } = setup();
+    dataSource.query.mockResolvedValue([]);
+    await svc.listPublic();
+    const [sql, params] = dataSource.query.mock.calls[0];
+    expect(params[0]).toBe(20);
+    expect(sql).toMatch(
+      /ORDER BY \(won \+ lost >= \$1\) DESC, CASE WHEN won \+ lost > 0/,
     );
   });
 });
@@ -550,6 +689,24 @@ describe('TipstersService: admin review', () => {
     m.query.mock.calls
       .map((c: unknown[]) => String(c[0]))
       .filter((s: string) => s.includes('user_roles'));
+
+  it('approve re-runs every profile check and refuses with the problem (M5)', async () => {
+    for (const over of [
+      { bio: 'Message me on watsap for VIP' },
+      { displayName: 'S.S.B Tips' },
+      { leagues: ['Premier League', 'Sure win league'] },
+    ]) {
+      const { svc, profileRepoInTx } = setup({
+        profile: profile({
+          status: TipsterStatus.PENDING,
+          approvedAt: null,
+          ...over,
+        }),
+      });
+      await expect(svc.approve(admin, PID)).rejects.toThrow(/Cannot approve/);
+      expect(profileRepoInTx.save).not.toHaveBeenCalled();
+    }
+  });
 
   it('approve: pending -> active, sets reviewer and grants the role', async () => {
     const { svc, manager, profileRepoInTx } = setup({
@@ -655,18 +812,22 @@ describe('TipstersService: fixed fields and the edit log (H1)', () => {
       league: 'Premier League',
       kickoffTime: new Date(own.kickoffTime).toISOString(),
       category: 'Full Time',
-      pick: 'Draw',
-      odds: 3.1,
+      pick: 'Home win',
+      odds: 1.85,
+      reasoning: 'Chelsea missing two defenders.',
     });
-    expect(r.pick).toBe('Draw');
+    expect(r.reasoning).toBe('Chelsea missing two defenders.');
     expect(r.editedAt).toBeInstanceOf(Date);
+    expect(r.edits).toEqual([
+      expect.objectContaining({ by: 'tipster', field: 'reasoning' }),
+    ]);
     expect(tipEditRepo.save).toHaveBeenCalledTimes(1);
     expect(tipEditRepo.create.mock.calls[0][0]).toEqual({
       tipId: TID,
       tipsterId: PID,
+      actor: 'tipster',
       changes: {
-        pick: { from: 'Home win', to: 'Draw' },
-        odds: { from: 1.85, to: 3.1 },
+        reasoning: { from: null, to: 'Chelsea missing two defenders.' },
       },
     });
   });
@@ -678,10 +839,10 @@ describe('TipstersService: fixed fields and the edit log (H1)', () => {
     expect(tipRepoInTx.save).not.toHaveBeenCalled();
   });
 
-  it('odds above 10.00 are refused on edit', async () => {
+  it('odds cannot change on edit, even to a valid price', async () => {
     const { svc } = setup();
     await expect(svc.updateTip(tipster, TID, { odds: 12 })).rejects.toThrow(
-      /between 1.10 and 10.00/,
+      /odds cannot change/,
     );
   });
 
@@ -714,9 +875,11 @@ describe('TipstersService: daily cap counts posts made (L3)', () => {
     ).toBe(false);
   });
 
-  it('deleting does not touch the counter', async () => {
-    const { svc, manager } = setup();
-    await svc.deleteTip(user({}, ['user', 'tipster']), TID);
+  it('withdrawing does not touch the counter', async () => {
+    const { svc, manager } = setup({
+      ownTip: tipRow({ createdAt: new Date(Date.now() - 60_000) }),
+    });
+    await svc.withdrawTip(user({}, ['user', 'tipster']), TID);
     const sqls = manager.query.mock.calls.map((c: unknown[]) => String(c[0]));
     expect(sqls.some((q: string) => q.includes('tipster_daily_posts'))).toBe(
       false,
@@ -742,14 +905,25 @@ describe('TipstersService: display name review and profile log (M2)', () => {
     ]);
   });
 
-  it('bio edits stay live and are logged', async () => {
+  it('bio and league edits wait for review too; the public keeps the old ones', async () => {
     const { svc, profileEditRepo } = setup();
-    const r = await svc.updateMine(user(), { bio: 'New bio about the PL.' });
-    expect(r.profile.bio).toBe('New bio about the PL.');
-    expect(profileEditRepo.insert.mock.calls[0][0][0]).toMatchObject({
-      field: 'bio',
-      action: 'live',
+    const r = await svc.updateMine(user(), {
+      bio: 'New bio about the PL.',
+      leagues: ['La Liga'],
     });
+    expect(r.profile.bio).toBe('Premier League and Ghana football.');
+    expect(r.profile.pendingBio).toBe('New bio about the PL.');
+    expect(r.profile.leagues).toEqual(['Premier League']);
+    expect(r.profile.pendingLeagues).toEqual(['La Liga']);
+    expect(
+      profileEditRepo.insert.mock.calls[0][0].map((e: any) => [
+        e.field,
+        e.action,
+      ]),
+    ).toEqual([
+      ['bio', 'requested'],
+      ['leagues', 'requested'],
+    ]);
   });
 
   it('before approval the name changes directly, without a log', async () => {
@@ -771,21 +945,44 @@ describe('TipstersService: display name review and profile log (M2)', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('admin approves or rejects the requested name', async () => {
-    const a = setup({ profile: profile({ pendingDisplayName: 'Kofi M' }) });
-    const ok = await a.svc.reviewName(user({ id: 'admin1' }), PID, true);
-    expect(ok.profile.displayName).toBe('Kofi M');
-    expect(ok.profile.pendingDisplayName).toBeNull();
-    const b = setup({ profile: profile({ pendingDisplayName: 'Kofi M' }) });
-    const no = await b.svc.reviewName(user({ id: 'admin1' }), PID, false);
-    expect(no.profile.displayName).toBe('Kofi');
-    expect(b.profileEditRepo.insert.mock.calls[0][0]).toMatchObject({
-      action: 'rejected',
+  it('admin approves or rejects the waiting changes together', async () => {
+    const waiting = {
+      pendingDisplayName: 'Kofi M',
+      pendingBio: 'New bio.',
+      pendingLeagues: ['La Liga'],
+    };
+    const a = setup({ profile: profile(waiting) });
+    const ok = await a.svc.reviewChanges(user({ id: 'admin1' }), PID, true);
+    expect(ok.profile).toMatchObject({
+      displayName: 'Kofi M',
+      bio: 'New bio.',
+      leagues: ['La Liga'],
+      pendingDisplayName: null,
+      pendingBio: null,
+      pendingLeagues: null,
     });
+    const b = setup({ profile: profile(waiting) });
+    const no = await b.svc.reviewChanges(user({ id: 'admin1' }), PID, false);
+    expect(no.profile.displayName).toBe('Kofi');
+    expect(no.profile.bio).toBe('Premier League and Ghana football.');
+    expect(
+      b.profileEditRepo.insert.mock.calls[0][0].every(
+        (e: any) => e.action === 'rejected',
+      ),
+    ).toBe(true);
     const c = setup();
     await expect(
-      c.svc.reviewName(user({ id: 'admin1' }), PID, true),
+      c.svc.reviewChanges(user({ id: 'admin1' }), PID, true),
     ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('approving a change re-checks it', async () => {
+    const { svc } = setup({
+      profile: profile({ pendingBio: 'fixed match every day' }),
+    });
+    await expect(
+      svc.reviewChanges(user({ id: 'admin1' }), PID, true),
+    ).rejects.toThrow(/Cannot approve/);
   });
 });
 
@@ -841,6 +1038,95 @@ describe('TipstersService: strikes (H1 d)', () => {
   });
 });
 
+describe('TipstersService: admin odds correction and settle checks (H1d, H2c)', () => {
+  const admin = user({ id: 'admin1' }, ['admin']);
+
+  it('corrects the odds, stamps the tip and logs the reason', async () => {
+    const { svc, tipRepoInTx, tipEditRepo } = setup();
+    tipEditRepo.insert = jest.fn().mockResolvedValue({});
+    const r = await svc.correctOdds(admin, TID, 1.6, 'Best price was 1.60');
+    expect(r).toMatchObject({ odds: 1.6, previousOdds: 1.85 });
+    const saved = tipRepoInTx.save.mock.calls[0][0];
+    expect(Number(saved.odds)).toBe(1.6);
+    expect(saved.oddsCorrectedAt).toBeInstanceOf(Date);
+    expect(tipEditRepo.insert.mock.calls[0][0]).toMatchObject({
+      actor: 'admin',
+      reason: 'Best price was 1.60',
+      changes: { odds: { from: 1.85, to: 1.6 } },
+    });
+  });
+
+  it('refuses house tips, withdrawn tips, the same odds and odds out of range', async () => {
+    const a = setup({ ownTip: tipRow({ tipsterId: null }) });
+    await expect(
+      a.svc.correctOdds(admin, TID, 1.6, 'why'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    const b = setup({ ownTip: tipRow({ withdrawnAt: new Date() }) });
+    await expect(b.svc.correctOdds(admin, TID, 1.6, 'why')).rejects.toThrow(
+      /withdrew/,
+    );
+    const c = setup();
+    await expect(c.svc.correctOdds(admin, TID, 1.85, 'why')).rejects.toThrow(
+      /already/,
+    );
+    await expect(c.svc.correctOdds(admin, TID, 11, 'why')).rejects.toThrow(
+      /between/,
+    );
+  });
+
+  it('flags a different kickoff from another source and a post close to it', async () => {
+    const { svc, tips, dataSource } = setup();
+    const kickoff = new Date('2027-01-10T15:00:00Z');
+    tips.find.mockResolvedValue([
+      tipRow({
+        kickoffTime: kickoff,
+        createdAt: new Date('2027-01-10T12:30:00Z'),
+        fixtureKey: 'arsenal | chelsea',
+      }),
+    ]);
+    dataSource.query.mockResolvedValueOnce([
+      {
+        id: 'house1',
+        match: 'Chelsea v Arsenal FC',
+        kickoffTime: new Date('2027-01-10T12:30:00Z'),
+        tipsterId: null,
+        fixtureKey: null,
+      },
+      {
+        id: 'other',
+        match: 'Spurs vs Everton',
+        kickoffTime: new Date('2027-01-10T12:30:00Z'),
+        tipsterId: null,
+        fixtureKey: null,
+      },
+    ]);
+    const r = await svc.settleChecks([TID]);
+    expect(r.data[0]).toMatchObject({ tipId: TID, flagged: true });
+    expect(r.data[0].flags.map((f) => [f.kind, f.source])).toEqual([
+      ['kickoff-differs', 'house'],
+      ['posted-near-kickoff', 'house'],
+    ]);
+  });
+
+  it('no other source -> no flags', async () => {
+    const { svc, tips, dataSource } = setup();
+    tips.find.mockResolvedValue([tipRow({ fixtureKey: 'arsenal | chelsea' })]);
+    dataSource.query.mockResolvedValueOnce([]);
+    const r = await svc.settleChecks([TID]);
+    expect(r.data[0]).toMatchObject({ flagged: false, flags: [] });
+  });
+
+  it('a strike on a withdrawn tip is refused', async () => {
+    const { svc, tips } = setup();
+    tips.findOne = jest
+      .fn()
+      .mockResolvedValue(tipRow({ withdrawnAt: new Date() }));
+    await expect(svc.strike(admin, TID, 'late post')).rejects.toThrow(
+      /withdrew/,
+    );
+  });
+});
+
 describe('TipstersService: sitemap', () => {
   it('lists active handles with their last change', async () => {
     const { svc, dataSource } = setup();
@@ -852,6 +1138,10 @@ describe('TipstersService: sitemap', () => {
     ]);
     expect(dataSource.query.mock.calls[0][0]).toContain(
       "WHERE tp.status = 'active'",
+    );
+    // profiles without a settled tip are thin pages: left out
+    expect(dataSource.query.mock.calls[0][0]).toMatch(
+      /HAVING count\(\*\) FILTER \(WHERE t.status IN \('won', 'lost', 'void'\)\) > 0/,
     );
   });
 });

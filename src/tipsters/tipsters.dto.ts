@@ -10,6 +10,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   Max,
   MaxLength,
@@ -201,7 +202,7 @@ export class UpdateTipsterTipDto {
 }
 
 export class ListTipstersQueryDto {
-  @ApiPropertyOptional({ enum: TIPSTER_SORTS, default: 'profit' })
+  @ApiPropertyOptional({ enum: TIPSTER_SORTS, default: 'winRate' })
   @IsOptional()
   @IsIn(TIPSTER_SORTS)
   sort?: TipsterSort;
@@ -253,3 +254,20 @@ export class ReasonDto {
 
 /** Void a tipster tip as posted after kick-off or for a wrong fixture (records a strike). */
 export class StrikeDto extends ReasonDto {}
+
+/** Set a tipster tip's odds to the real market price, with the reason. */
+export class CorrectOddsDto extends ReasonDto {
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(ODDS_MIN)
+  @Max(ODDS_MAX)
+  odds!: number;
+}
+
+/** Tipster tip ids from the settle queue. */
+export class SettleChecksDto {
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID('all', { each: true })
+  ids!: string[];
+}
