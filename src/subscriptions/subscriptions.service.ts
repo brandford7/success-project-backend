@@ -124,6 +124,34 @@ export class SubscriptionsService {
     );
   }
 
+  /**
+   * A checkout the gateway refused to start (not configured, network error,
+   * crypto minimum): kept as a FAILED row with the quoted amount and
+   * currency. FAILED rows are never activated.
+   */
+  async recordFailedCheckout(
+    userId: string,
+    plan: Plan,
+    gateway: PaymentGateway,
+    gatewayReference: string,
+    amountMinor: number,
+    currency: string,
+    reason: string,
+  ): Promise<Transaction> {
+    return this.transactions.save(
+      this.transactions.create({
+        userId,
+        planId: plan.id,
+        gateway,
+        gatewayReference,
+        status: TransactionStatus.FAILED,
+        expectedAmountMinor: amountMinor,
+        currency,
+        gatewayMetadata: { initError: reason.slice(0, 300) },
+      }),
+    );
+  }
+
   async getSubscriptionById(id: string): Promise<Subscription | null> {
     return this.subscriptions.findOne({ where: { id }, relations: ['plan'] });
   }

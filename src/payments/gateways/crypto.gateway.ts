@@ -55,21 +55,32 @@ export class CryptoGateway implements IPaymentGateway {
     const { apiKey } = this.requireConfig();
     const user = await this.usersService.findById(request.userId);
 
-    if (request.plan.currency.toUpperCase() !== 'GHS') {
-      // Known limitation — see BACKEND_CHANGES.md. The conversion step below
-      // is specifically GHS -> USD.
+    // Two paths, both invoiced in USD:
+    //  - USD: the plan's own USD price (any visitor currency other than GHS
+    //    pays crypto at the USD price list), charged as is;
+    //  - GHS: the GHS price converted at today's rate (the original path).
+    const currency = request.price.currency.toUpperCase();
+    let amountInUsd: number;
+    if (currency === 'USD') {
+      amountInUsd = request.price.amountMinor / 100;
+      if (amountInUsd < this.minPaymentUsd) {
+        throw new BadRequestException(
+          `NOWPayments minimum is $${this.minPaymentUsd} USD. This plan ` +
+            `costs $${amountInUsd}, below the minimum.`,
+        );
+      }
+    } else if (currency === 'GHS') {
+      const amountInCedis = request.price.amountMinor / 100;
+      amountInUsd = await this.convertGhsToUsd(amountInCedis);
+      if (amountInUsd < this.minPaymentUsd) {
+        throw new BadRequestException(
+          `NOWPayments minimum is $${this.minPaymentUsd} USD. This plan ` +
+            `(GHS ${amountInCedis}) converts to $${amountInUsd}, below the minimum.`,
+        );
+      }
+    } else {
       throw new BadRequestException(
-        'Crypto checkout currently only supports GHS-denominated plans',
-      );
-    }
-
-    const amountInCedis = request.plan.priceMinor / 100;
-    const amountInUsd = await this.convertGhsToUsd(amountInCedis);
-
-    if (amountInUsd < this.minPaymentUsd) {
-      throw new BadRequestException(
-        `NOWPayments minimum is $${this.minPaymentUsd} USD. This plan ` +
-          `(GHS ${amountInCedis}) converts to $${amountInUsd}, below the minimum.`,
+        'Crypto checkout charges a USD price, or converts a GHS price',
       );
     }
 

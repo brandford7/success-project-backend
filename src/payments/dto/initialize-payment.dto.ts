@@ -8,6 +8,7 @@ import {
   MaxLength,
 } from 'class-validator';
 import { PaymentGateway } from '../enums/payment-gateway.enum';
+import { CURRENCIES } from '../../subscriptions/pricing';
 
 /** Real, client-selectable payment rails. Excludes ADMIN, which exists only
  *  to tag subscriptions created by an admin grant and must never be reachable
@@ -33,6 +34,17 @@ export class InitializePaymentDto {
     message: 'gateway must be one of paystack, kora, crypto',
   })
   gateway!: PaymentGateway;
+
+  @ApiProperty({
+    required: false,
+    enum: CURRENCIES,
+    default: 'GHS',
+    description:
+      'Currency shown to the visitor. The server looks up the price and refuses a currency the admin has not switched on for this gateway.',
+  })
+  @IsOptional()
+  @IsIn(CURRENCIES)
+  currency?: string;
 
   @ApiProperty({ required: false })
   @IsOptional()

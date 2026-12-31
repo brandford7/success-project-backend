@@ -3,8 +3,14 @@ import { VerifiedPaymentFacts } from '../../subscriptions/subscriptions.service'
 
 export interface PaymentInitializeRequest {
   userId: string;
-  /** The plan fixes the price — gateways never receive or trust a client amount. */
+  /** The plan being bought (name/code for the gateway's description). */
   plan: Plan;
+  /**
+   * What to charge, looked up server-side from plan_prices for the chosen
+   * currency and gateway (PricingService.quote) — never a client amount.
+   * Crypto outside GHS gets the plan's USD price here.
+   */
+  price: { amountMinor: number; currency: string };
   /** Pre-generated reference, already recorded as a PENDING ledger row. */
   reference: string;
   email?: string;

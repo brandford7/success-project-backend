@@ -51,8 +51,8 @@ export class KoraGateway implements IPaymentGateway {
 
     const payload = {
       reference: request.reference,
-      amount: request.plan.priceMinor / 100,
-      currency: request.plan.currency,
+      amount: request.price.amountMinor / 100,
+      currency: request.price.currency,
       redirect_url: `${this.config.frontendUrl}/vip/callback?gateway=kora`,
       notification_url: `${this.config.backendUrl}/api/payments/webhook/kora`,
       merchant_bears_cost: true,
@@ -80,8 +80,8 @@ export class KoraGateway implements IPaymentGateway {
         authorizationUrl: response.data.data.checkout_url,
         reference: request.reference,
         gateway: PaymentGateway.KORA,
-        expectedAmountMinor: request.plan.priceMinor,
-        expectedCurrency: request.plan.currency,
+        expectedAmountMinor: request.price.amountMinor,
+        expectedCurrency: request.price.currency,
       };
     } catch (error: unknown) {
       this.logger.error('Kora initialization error', toLogSafe(error));

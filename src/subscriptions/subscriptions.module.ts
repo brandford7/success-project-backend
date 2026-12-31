@@ -4,6 +4,10 @@ import { Plan } from './entities/plan.entity';
 import { Subscription } from './entities/subscription.entity';
 import { Transaction } from './entities/transaction.entity';
 import { SubscriptionAuditLog } from './entities/subscription-audit-log.entity';
+import { PlanPrice } from './entities/plan-price.entity';
+import { CurrencyGateway } from './entities/currency-gateway.entity';
+import { PricingService } from './pricing.service';
+import { AdminPricingController } from './admin-pricing.controller';
 import { SubscriptionsService } from './subscriptions.service';
 import { SubscriptionsController } from './subscriptions.controller';
 import { PlansSeedService } from './plans-seed.service';
@@ -18,16 +22,19 @@ import { NotificationsModule } from '../notifications/notifications.module';
       Subscription,
       Transaction,
       SubscriptionAuditLog,
+      PlanPrice,
+      CurrencyGateway,
     ]),
     EmailModule,
     NotificationsModule,
   ],
-  controllers: [SubscriptionsController],
+  controllers: [SubscriptionsController, AdminPricingController],
   providers: [
     SubscriptionsService,
     PlansSeedService,
     SubscriptionExpiryService,
+    PricingService,
   ],
-  exports: [SubscriptionsService, SubscriptionExpiryService],
+  exports: [SubscriptionsService, SubscriptionExpiryService, PricingService],
 })
 export class SubscriptionsModule {}

@@ -3,6 +3,14 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { AppConfigService } from '../config/app-config.service';
 import { Plan, PlanInterval } from './entities/plan.entity';
+import { PlanPrice } from './entities/plan-price.entity';
+import { CurrencyGateway } from './entities/currency-gateway.entity';
+import {
+  BASE_CURRENCY,
+  CHECKOUT_GATEWAYS,
+  CURRENCIES,
+  LOCAL_PRICES,
+} from './pricing';
 
 /**
  * Seeds the default plan catalogue, mirroring the previous hard-coded
@@ -15,6 +23,10 @@ export class PlansSeedService implements OnModuleInit {
 
   constructor(
     @InjectRepository(Plan) private readonly plans: Repository<Plan>,
+    @InjectRepository(PlanPrice)
+    private readonly prices: Repository<PlanPrice>,
+    @InjectRepository(CurrencyGateway)
+    private readonly currencyGateways: Repository<CurrencyGateway>,
     private readonly config: AppConfigService,
   ) {}
 
@@ -95,6 +107,46 @@ export class PlansSeedService implements OnModuleInit {
       if (!exists) {
         await this.plans.save(this.plans.create(planData));
         this.logger.log(`Seeded plan: ${planData.code}`);
+      }
+    }
+    await this.seedPrices();
+  }
+
+  /**
+   * Price rows and gateway switches for an empty database (an existing one
+   * gets them from migration PlanPrices1796800000000). Insert-if-missing
+   * only, so an admin's edits are never overwritten on boot. New currency x
+   * gateway pairs start off; GHS starts on for every gateway, as before.
+   */
+  async seedPrices(): Promise<void> {
+    const plans = await this.plans.find();
+    for (const plan of plans) {
+      const wanted: Array<[string, number]> = [];
+      if (plan.currency === BASE_CURRENCY && plan.priceMinor > 0) {
+        wanted.push([BASE_CURRENCY, plan.priceMinor]);
+      }
+      for (const [currency, major] of Object.entries(
+        LOCAL_PRICES[plan.code] ?? {},
+      )) {
+        wanted.push([currency, major * 100]);
+      }
+      for (const [currency, priceMinor] of wanted) {
+        await this.prices
+          .createQueryBuilder()
+          .insert()
+          .values({ planId: plan.id, currency, priceMinor, isActive: true })
+          .orIgnore()
+          .execute();
+      }
+    }
+    for (const currency of CURRENCIES) {
+      for (const gateway of CHECKOUT_GATEWAYS) {
+        await this.currencyGateways
+          .createQueryBuilder()
+          .insert()
+          .values({ currency, gateway, enabled: currency === BASE_CURRENCY })
+          .orIgnore()
+          .execute();
       }
     }
   }

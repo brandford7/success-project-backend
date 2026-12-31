@@ -19,6 +19,7 @@ import {
 } from '../promotions/promotions.controller';
 import { AdminPromotionsController } from '../promotions/admin-promotions.controller';
 import { AdminTipsController } from '../admin-tips/admin-tips.controller';
+import { AdminPricingController } from '../subscriptions/admin-pricing.controller';
 
 /**
  * Route-posture regression test.
@@ -43,6 +44,7 @@ const controllers: Type<unknown>[] = [
   GoController,
   AdminPromotionsController,
   AdminTipsController,
+  AdminPricingController,
 ];
 
 /** Public, state-changing routes that are public BY DESIGN. */
@@ -151,6 +153,21 @@ describe('route posture', () => {
     }
   });
 
+  it('every VIP pricing admin route requires the admin role and is not public', () => {
+    const admin = all.filter((r) => r.id.startsWith('AdminPricingController.'));
+    expect(admin.map((r) => `${r.method} ${r.path}`).sort()).toEqual(
+      [
+        `${RequestMethod.GET} /`,
+        `${RequestMethod.PUT} prices`,
+        `${RequestMethod.PUT} gateways`,
+      ].sort(),
+    );
+    for (const r of admin) {
+      expect(r.isPublic).toBe(false);
+      expect(r.roles).toContain('admin');
+    }
+  });
+
   it('public GET routes are an explicit, reviewed list (read-only catalogue/feeds/probes)', () => {
     const publicGets = all
       .filter((r) => r.method === RequestMethod.GET && r.isPublic)
@@ -175,6 +192,7 @@ describe('route posture', () => {
         'PromotionsController.logo',
         'PicksController.getPopular',
         'SubscriptionsController.listPlans',
+        'SubscriptionsController.pricingView',
         'TipsController.facets',
         'TipsController.findAll',
         'TipsController.findOne',

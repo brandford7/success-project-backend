@@ -5,16 +5,21 @@ import {
   Get,
   HttpCode,
   HttpStatus,
-  Inject,
   Param,
   ParseUUIDPipe,
   Post,
   Query,
+  Req,
   UseGuards,
+  Header,
 } from '@nestjs/common';
-import { CACHE_MANAGER } from '@nestjs/cache-manager';
-import type { Cache } from 'cache-manager';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Request } from 'express';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiQuery,
+  ApiTags,
+} from '@nestjs/swagger';
 import { SubscriptionsService } from './subscriptions.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
@@ -35,8 +40,9 @@ import {
 } from '../common/dto/response-schemas.dto';
 import { MessageResponseDto } from '../auth/dto/auth-response.dto';
 import { SubscriptionAuditLog } from './entities/subscription-audit-log.entity';
-
-const PLANS_CACHE_KEY = 'subscriptions:plans:active';
+import { PricingService } from './pricing.service';
+import { AppConfigService } from '../config/app-config.service';
+import { clientCountry } from '../common/client-ip';
 
 @ApiTags('subscriptions')
 @Controller('subscriptions')
@@ -44,25 +50,50 @@ const PLANS_CACHE_KEY = 'subscriptions:plans:active';
 export class SubscriptionsController {
   constructor(
     private readonly subscriptionsService: SubscriptionsService,
-    @Inject(CACHE_MANAGER) private readonly cache: Cache,
+    private readonly pricing: PricingService,
+    private readonly config: AppConfigService,
   ) {}
 
+  private country(req: Request): string | null {
+    return clientCountry(
+      req,
+      this.config.ssrProxySecret,
+      this.config.trustCfIpCountry,
+    );
+  }
+
   /**
-   * Public, cacheable catalogue. Plans change rarely (admin action only), so a
-   * short TTL cache removes repeated DB hits from what is otherwise the
-   * highest-traffic read on the pricing page.
+   * Public catalogue: active plans priced in one currency, the requested one
+   * if it can be paid today, else the visitor's country currency, else GHS.
+   * `priceMinor`/`currency` are that currency's price; plans without one are
+   * left out. Cached inside PricingService (version key bumped by admin
+   * edits).
    */
   @Get('plans')
   @Public()
-  @ApiOperation({ summary: 'List active VIP plans (cached)' })
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: 'List active VIP plans in the visitor currency' })
+  @ApiQuery({ name: 'currency', required: false, example: 'NGN' })
   @ApiOkResponse({ type: Plan, isArray: true })
-  async listPlans() {
-    const cached = await this.cache.get(PLANS_CACHE_KEY);
-    if (cached) return cached;
+  async listPlans(@Req() req: Request, @Query('currency') currency?: string) {
+    return (await this.pricing.view(currency, this.country(req))).plans;
+  }
 
-    const plans = await this.subscriptionsService.listActivePlans();
-    await this.cache.set(PLANS_CACHE_KEY, plans);
-    return plans;
+  /**
+   * The VIP page in one call: the chosen currency, every currency that can be
+   * paid today (for the switcher) and the plans in it, each with the
+   * gateways that can take it.
+   */
+  @Get('pricing')
+  @Public()
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({
+    summary:
+      'Plans in the visitor currency, the currencies on offer and the gateways per plan',
+  })
+  @ApiQuery({ name: 'currency', required: false, example: 'NGN' })
+  pricingView(@Req() req: Request, @Query('currency') currency?: string) {
+    return this.pricing.view(currency, this.country(req));
   }
 
   @Get('me')

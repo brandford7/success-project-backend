@@ -78,6 +78,7 @@ export class PaymentsController {
       {
         email: body.email ?? user.email ?? undefined,
         phoneNumber: body.phoneNumber,
+        currency: body.currency,
       },
     );
   }

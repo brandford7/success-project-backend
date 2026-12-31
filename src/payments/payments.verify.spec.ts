@@ -1,6 +1,7 @@
 import { PaymentsService } from './payments.service';
 import { PaymentGateway } from './enums/payment-gateway.enum';
 import { TransactionStatus } from '../subscriptions/entities/transaction.entity';
+import { fakePricing } from '../subscriptions/testing/fake-pricing';
 
 function build(tx: unknown) {
   const gateway = {
@@ -18,6 +19,7 @@ function build(tx: unknown) {
     gateway as any,
     gateway as any,
     subs,
+    fakePricing().service,
   );
   return { service, gateway, subs };
 }

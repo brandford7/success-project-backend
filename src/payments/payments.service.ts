@@ -14,6 +14,7 @@ import { PaystackGateway } from './gateways/paystack.gateway';
 import { IPaymentGateway } from './interfaces/payment-gateway.interface';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { TransactionStatus } from '../subscriptions/entities/transaction.entity';
+import { PricingService } from '../subscriptions/pricing.service';
 
 @Injectable()
 export class PaymentsService {
@@ -24,34 +25,67 @@ export class PaymentsService {
     private readonly koraGateway: KoraGateway,
     private readonly cryptoGateway: CryptoGateway,
     private readonly subscriptionsService: SubscriptionsService,
+    private readonly pricing: PricingService,
   ) {}
 
   /**
-   * Starts a checkout. The price is looked up from the plan code
-   * server-side — the only thing the caller supplies is which plan and which
-   * gateway, never an amount.
+   * Starts a checkout. The caller picks a plan, a currency (default GHS) and
+   * a gateway; the price comes from plan_prices server-side, and a currency
+   * the admin has not switched on for that gateway is refused
+   * (PricingService.quote). Never an amount from the client.
    */
   async initializePayment(
     userId: string,
     planCode: string,
     gateway: PaymentGateway,
-    options?: { email?: string; phoneNumber?: string },
+    options?: { email?: string; phoneNumber?: string; currency?: string },
   ) {
-    const plan = await this.subscriptionsService.getPlanByCode(planCode);
     const gatewayInstance = this.getGatewayInstance(gateway);
+    const { plan, charge } = await this.pricing.quote(
+      planCode,
+      options?.currency,
+      gateway,
+    );
     const reference = `${gateway}_${Date.now()}_${randomUUID().slice(0, 8)}`;
 
     this.logger.log(
-      `Initializing ${gateway} payment for user ${userId}, plan ${plan.code}`,
+      `Initializing ${gateway} payment for user ${userId}, plan ${plan.code}, ${charge.chargeCurrency}`,
     );
 
-    const result = await gatewayInstance.initialize({
-      userId,
-      plan,
-      reference,
-      email: options?.email,
-      phoneNumber: options?.phoneNumber,
-    });
+    let result: Awaited<ReturnType<IPaymentGateway['initialize']>>;
+    try {
+      result = await gatewayInstance.initialize({
+        userId,
+        plan,
+        price: {
+          amountMinor: charge.chargeAmountMinor,
+          currency: charge.chargeCurrency,
+        },
+        reference,
+        email: options?.email,
+        phoneNumber: options?.phoneNumber,
+      });
+    } catch (error: unknown) {
+      // The attempt is kept as a FAILED ledger row (amount and currency as
+      // quoted) so support can see what was tried. Never grants anything:
+      // activation needs a PENDING/SUCCEEDED row for a gateway reference.
+      await this.subscriptionsService
+        .recordFailedCheckout(
+          userId,
+          plan,
+          gateway,
+          reference,
+          charge.chargeAmountMinor,
+          charge.chargeCurrency,
+          error instanceof Error ? error.message : 'Checkout did not start',
+        )
+        .catch((e: unknown) =>
+          this.logger.warn(
+            `Could not record failed checkout ${reference}: ${e instanceof Error ? e.message : String(e)}`,
+          ),
+        );
+      throw error;
+    }
 
     // The pending ledger row is the idempotency anchor for verify/webhook —
     // created only after the gateway has committed to a reference and a

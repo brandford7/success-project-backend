@@ -62,8 +62,8 @@ export class PaystackGateway implements IPaymentGateway {
         request.email ??
         user.email ??
         `${user.phoneNumber ?? user.id}@placeholder.invalid`,
-      amount: request.plan.priceMinor,
-      currency: request.plan.currency,
+      amount: request.price.amountMinor,
+      currency: request.price.currency,
       reference: request.reference,
       callback_url: `${this.config.frontendUrl}/vip/callback?gateway=paystack`,
       metadata: { userId: user.id, planCode: request.plan.code },
@@ -82,8 +82,8 @@ export class PaystackGateway implements IPaymentGateway {
         authorizationUrl: response.data.data.authorization_url,
         reference: response.data.data.reference,
         gateway: PaymentGateway.PAYSTACK,
-        expectedAmountMinor: request.plan.priceMinor,
-        expectedCurrency: request.plan.currency,
+        expectedAmountMinor: request.price.amountMinor,
+        expectedCurrency: request.price.currency,
       };
     } catch (error: unknown) {
       this.logger.error('Paystack initialization error', toLogSafe(error));
