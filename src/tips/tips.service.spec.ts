@@ -32,6 +32,12 @@ function build() {
     getOne: jest.fn(),
   };
   const repo: any = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
+  // updateStatus locks the row in a transaction: the mock runs it on the same repo
+  repo.manager = {
+    transaction: jest.fn((fn: (m: unknown) => unknown) =>
+      fn({ getRepository: () => repo }),
+    ),
+  };
   const store = new Map<string, unknown>();
   const cache: any = {
     get: jest.fn((k: string) => Promise.resolve(store.get(k))),
@@ -179,6 +185,83 @@ describe('TipsService access control', () => {
     });
   });
 
+  describe('tipster tips (QA round 3)', () => {
+    const admin: any = { id: 'admin', isAdmin: () => true };
+    it('PATCH /tips/:id refuses a tipster tip: odds and pick change only through the logged tools', async () => {
+      const { service, repo } = build();
+      repo.findOne = jest.fn().mockResolvedValue({
+        id: 't',
+        tipsterId: 'p1',
+        status: TipStatus.PENDING,
+        createdBy: { id: 'u1' },
+      });
+      repo.save = jest.fn();
+      await expect(service.update('t', { odds: 7.5 }, admin)).rejects.toThrow(
+        /use the tipster tools/,
+      );
+      await expect(
+        service.update('t', { pick: 'Home win' }, admin),
+      ).rejects.toThrow(/use the tipster tools/);
+      expect(repo.save).not.toHaveBeenCalled();
+    });
+    it('a tip voided with a strike cannot be settled again', async () => {
+      const { service, repo } = build();
+      repo.findOne = jest.fn().mockResolvedValue({
+        id: 't',
+        tipsterId: 'p1',
+        status: TipStatus.VOID,
+        kickoffTime: new Date(Date.now() - 86_400_000),
+        resultNotes:
+          'Voided: posted after kick-off or wrong fixture. Posted at 16:10',
+      });
+      repo.save = jest.fn();
+      await expect(
+        service.updateStatus('t', {
+          status: TipStatus.WON,
+          kickoffConfirmed: true,
+        }),
+      ).rejects.toThrow(/voided with a strike/);
+      expect(repo.save).not.toHaveBeenCalled();
+    });
+    it('locks the row; a second identical settle gets 409', async () => {
+      const { service, repo } = build();
+      const row: any = {
+        id: 't',
+        status: TipStatus.PENDING,
+        kickoffTime: new Date(Date.now() - 86_400_000),
+        homeScore: null,
+        awayScore: null,
+      };
+      repo.findOne = jest.fn(() => Promise.resolve({ ...row }));
+      repo.save = jest.fn((t) => {
+        Object.assign(row, t);
+        return Promise.resolve(t);
+      });
+      await service.updateStatus('t', {
+        status: TipStatus.WON,
+        homeScore: 2,
+        awayScore: 1,
+      });
+      expect(repo.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ lock: { mode: 'pessimistic_write' } }),
+      );
+      await expect(
+        service.updateStatus('t', {
+          status: TipStatus.WON,
+          homeScore: 2,
+          awayScore: 1,
+        }),
+      ).rejects.toThrow(/already settled as won/);
+      // a score correction on a settled tip is still allowed
+      await service.updateStatus('t', {
+        status: TipStatus.WON,
+        homeScore: 3,
+        awayScore: 1,
+      });
+      expect(repo.save).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('updateStatus', () => {
     it('triggers prediction settlement when a tip is resulted, and invalidates the feed cache', async () => {
       const { service, repo, cache, gamification } = build();
@@ -248,5 +331,34 @@ describe('TipsService access control', () => {
       await service.updateStatus('t', { status: TipStatus.PENDING });
       expect(gamification.settleTip).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('TipsService: hidden reasoning is labelled for admins (QA4 L2)', () => {
+  it('selects reasoningHiddenAt and keeps it on a tipster tip in an admin list', async () => {
+    const { service, qb } = build();
+    const hiddenAt = new Date('2027-01-05T10:00:00Z');
+    qb.getMany.mockResolvedValue([
+      {
+        id: 't1',
+        reasoning: 'call me',
+        reasoningHiddenAt: hiddenAt,
+        tipsterId: 'p1',
+      },
+      {
+        id: 't2',
+        reasoning: 'house text',
+        reasoningHiddenAt: null,
+        tipsterId: null,
+      },
+    ]);
+    const r: any = await service.findAll(
+      { source: 'tipster', page: 1, limit: 20 } as any,
+      user({ admin: true }),
+    );
+    expect(qb.select.mock.calls[0][0]).toContain('tip.reasoningHiddenAt');
+    const rows = r.data;
+    expect(rows[0].reasoningHiddenAt).toEqual(hiddenAt);
+    expect('reasoningHiddenAt' in rows[1]).toBe(false);
   });
 });

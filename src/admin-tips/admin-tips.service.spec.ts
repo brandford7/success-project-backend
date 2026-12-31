@@ -172,6 +172,62 @@ describe('AdminTipsService: QA round rules', () => {
     });
   });
 
+  it('settle-bulk: a tipster tip needs the kickoff confirmation for won/lost; withdrawn tips are refused', async () => {
+    const past = new Date(Date.now() - 3 * 3600_000);
+    const tip = {
+      id: '7d444840-9dc0-41d4-8a8d-5cb1b1b1b1b2',
+      pick: 'Home win',
+      category: 'Full Time',
+      kickoffTime: past,
+    };
+    const run = async (
+      lockedRow: Record<string, unknown>,
+      row: Record<string, unknown>,
+    ) => {
+      const m: any = {
+        query: jest
+          .fn()
+          .mockResolvedValueOnce([lockedRow])
+          .mockResolvedValue([]),
+      };
+      const svc = new AdminTipsService(
+        { findByIds: jest.fn().mockResolvedValue([tip]) } as any,
+        {} as any,
+        { transaction: jest.fn((cb: any) => cb(m)) } as any,
+        { invalidateCache: jest.fn().mockResolvedValue(undefined) } as any,
+        { settleTip: jest.fn().mockResolvedValue(undefined) } as any,
+      );
+      const res = await svc.settleBulk(
+        [{ tipId: tip.id, homeScore: 1, awayScore: 0, status: 'won', ...row }],
+        false,
+      );
+      return res.results[0];
+    };
+    const pendingTipster = {
+      status: 'pending',
+      kickoffTime: past,
+      tipsterId: 'p1',
+      withdrawnAt: null,
+    };
+    expect(await run(pendingTipster, {})).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Confirm the real kickoff'),
+    });
+    expect(await run(pendingTipster, { kickoffConfirmed: true })).toMatchObject(
+      { ok: true },
+    );
+    expect(await run(pendingTipster, { status: 'void' })).toMatchObject({
+      ok: true,
+    });
+    expect(
+      await run({ ...pendingTipster, withdrawnAt: new Date() }, {}),
+    ).toMatchObject({ ok: false, error: expect.stringContaining('withdrew') });
+    // house tips are not affected
+    expect(await run({ ...pendingTipster, tipsterId: null }, {})).toMatchObject(
+      { ok: true },
+    );
+  });
+
   it('a public tip with predictions cannot be hidden by scheduling', async () => {
     const tip = {
       id: 't',

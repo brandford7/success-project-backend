@@ -20,6 +20,8 @@ import {
 import { AdminPromotionsController } from '../promotions/admin-promotions.controller';
 import { AdminTipsController } from '../admin-tips/admin-tips.controller';
 import { AdminPricingController } from '../subscriptions/admin-pricing.controller';
+import { TipstersController } from '../tipsters/tipsters.controller';
+import { AdminTipstersController } from '../tipsters/admin-tipsters.controller';
 
 /**
  * Route-posture regression test.
@@ -45,6 +47,8 @@ const controllers: Type<unknown>[] = [
   AdminPromotionsController,
   AdminTipsController,
   AdminPricingController,
+  TipstersController,
+  AdminTipstersController,
 ];
 
 /** Public, state-changing routes that are public BY DESIGN. */
@@ -168,6 +172,38 @@ describe('route posture', () => {
     }
   });
 
+  it('every tipster admin route requires the admin role and is not public', () => {
+    const admin = all.filter((r) =>
+      r.id.startsWith('AdminTipstersController.'),
+    );
+    expect(admin.length).toBe(12);
+    for (const r of admin) {
+      expect(r.isPublic).toBe(false);
+      expect(r.roles).toContain('admin');
+    }
+  });
+
+  it('tipster routes: only the list, profile and sitemap are public; posting needs the tipster role', () => {
+    const t = all.filter((r) => r.id.startsWith('TipstersController.'));
+    expect(
+      t
+        .filter((r) => r.isPublic)
+        .map((r) => r.id)
+        .sort(),
+    ).toEqual([
+      'TipstersController.list',
+      'TipstersController.profile',
+      'TipstersController.sitemap',
+    ]);
+    for (const id of ['postTip', 'updateTip', 'withdrawTip']) {
+      const r = t.find((x) => x.id === `TipstersController.${id}`)!;
+      expect(r.isPublic).toBe(false);
+      expect(r.roles).toEqual(['tipster']);
+    }
+    // no tipster route can settle a tip
+    expect(t.some((r) => /status|settle/i.test(r.path))).toBe(false);
+  });
+
   it('public GET routes are an explicit, reviewed list (read-only catalogue/feeds/probes)', () => {
     const publicGets = all
       .filter((r) => r.method === RequestMethod.GET && r.isPublic)
@@ -199,6 +235,9 @@ describe('route posture', () => {
         'TipsController.getStatistics',
         'TipsController.record',
         'TipsController.teasers',
+        'TipstersController.list',
+        'TipstersController.profile',
+        'TipstersController.sitemap',
       ].sort(),
     );
   });

@@ -57,11 +57,19 @@ export class GamificationService {
   async submitPrediction(user: User, dto: SubmitPredictionDto) {
     const tip = await this.tips.findOne({
       where: { id: dto.tipId },
-      select: ['id', 'kickoffTime', 'status', 'isVip', 'publishAt'],
+      select: [
+        'id',
+        'kickoffTime',
+        'status',
+        'isVip',
+        'publishAt',
+        'tipsterId',
+      ],
       loadEagerRelations: false,
     });
-    // A scheduled (not yet published) tip does not exist for users.
-    if (!tip || (tip.publishAt && tip.publishAt > new Date()))
+    // A scheduled (not yet published) tip does not exist for users, and
+    // predictions are for house tips only (never a tipster's tip).
+    if (!tip || tip.tipsterId || (tip.publishAt && tip.publishAt > new Date()))
       throw new NotFoundException('Tip not found');
 
     // Lock: no predictions once the match has started or the tip is resulted.

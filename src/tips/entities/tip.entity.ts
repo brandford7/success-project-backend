@@ -7,9 +7,11 @@ import {
   ManyToOne,
   JoinColumn,
   Index,
+  Check,
 } from 'typeorm';
 import { ApiHideProperty } from '@nestjs/swagger';
 import { User } from '../../users/entities/user.entity';
+import { TipsterProfile } from '../../tipsters/entities/tipster-profile.entity';
 
 export enum TipStatus {
   PENDING = 'pending',
@@ -25,6 +27,8 @@ export enum TipStatus {
 // Hot feed path: filter by access tier + status, ordered by kickoff.
 @Index('idx_tips_vip_status_kickoff', ['isVip', 'status', 'kickoffTime'])
 @Index('idx_tips_created_by', ['createdBy'])
+// Tipster tips are always free (stage 1 of the tipster marketplace).
+@Check('CHK_tips_tipster_free', '"tipsterId" IS NULL OR "isVip" = false')
 export class Tip {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
@@ -109,6 +113,48 @@ export class Tip {
   @ManyToOne(() => User, { eager: false })
   @JoinColumn({ name: 'created_by' })
   createdBy!: User;
+
+  /**
+   * NULL = a house tip (posted by an admin). Set = a tipster's own tip, shown
+   * only on /tipsters pages and never in house lists, record or statistics.
+   * Indexes (migration TipsterProfiles): partial (tipsterId, kickoffTime) and
+   * the one-tip-per-fixture guard on (tipsterId, fixtureKey, kickoff UTC day)
+   * (migration TipsterFairPlay).
+   */
+  @ApiHideProperty()
+  @Index('IDX_tips_tipster_kickoff', { synchronize: false })
+  @Index('UQ_tips_tipster_fixture', { synchronize: false })
+  @Column({ type: 'uuid', nullable: true })
+  tipsterId!: string | null;
+
+  /** Tipster tips: normalised "team a | team b" (tipster-text fixtureKey). */
+  @ApiHideProperty()
+  @Index('IDX_tips_fixture_key', { synchronize: false })
+  @Column({ type: 'varchar', length: 200, nullable: true })
+  fixtureKey!: string | null;
+
+  /** Tipster tips: withdrawn by the tipster (soft delete, hidden everywhere). */
+  @ApiHideProperty()
+  @Column({ type: 'timestamptz', nullable: true })
+  withdrawnAt!: Date | null;
+
+  /** Tipster tips: an admin set the odds to the real price (shown on the tip). */
+  @ApiHideProperty()
+  @Column({ type: 'timestamptz', nullable: true })
+  oddsCorrectedAt!: Date | null;
+
+  /** Tipster tips: an admin hid the reasoning (logged; the public sees "Reasoning hidden by admin"). */
+  @ApiHideProperty()
+  @Column({ type: 'timestamptz', nullable: true })
+  reasoningHiddenAt!: Date | null;
+
+  @ApiHideProperty()
+  @ManyToOne(() => TipsterProfile, { onDelete: 'CASCADE', eager: false })
+  @JoinColumn({
+    name: 'tipsterId',
+    foreignKeyConstraintName: 'FK_tips_tipster',
+  })
+  tipster?: TipsterProfile | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt!: Date;

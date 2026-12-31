@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
@@ -29,6 +30,11 @@ import {
   marketWhere,
   type TipMarket,
 } from './market-hubs';
+import { STRIKE_NOTE } from '../tipsters/tipsters.constants';
+
+/** PATCH /tips/:id is for house tips; tipster tips change only through the logged tipster tools. */
+export const TIPSTER_TIP_EDIT_REFUSED =
+  'This is a tipster tip: use the tipster tools (Correct the odds, Hide reasoning, Void and add strike, or settle it on the settle page). Every change there is logged';
 
 const VERSION_KEY = 'tips:version';
 /** Explicit, long life for the generation key (never 0 = store default). */
@@ -51,6 +57,9 @@ const TIP_COLUMNS = [
   'tip.awayScore',
   'tip.isVip',
   'tip.publishAt',
+  'tip.tipsterId',
+  // admins see a tipster tip's hidden reasoning, labelled as hidden
+  'tip.reasoningHiddenAt',
   'tip.createdAt',
   'tip.updatedAt',
 ];
@@ -86,6 +95,18 @@ export class TipsService {
   /** Public visibility rule for scheduled tips (query-time, so it is exact). */
   static readonly PUBLISHED_SQL =
     '(tip.publishAt IS NULL OR tip.publishAt <= now())';
+
+  /**
+   * House tips only (posted by admins). Tipster tips (tipsterId set) live on
+   * /tipsters and must never appear in house lists, facets, teasers, the house
+   * record, statistics or tip pages; admins can ask for them with ?source=.
+   */
+  static readonly HOUSE_SQL = 'tip.tipsterId IS NULL';
+
+  /** Tip-cache version (bumped by every tip write, including settlement). */
+  async cacheVersion(): Promise<number> {
+    return this.version();
+  }
 
   /** Bump the cache version (used by the admin fast-posting module too). */
   async invalidateCache(): Promise<void> {
@@ -180,9 +201,12 @@ export class TipsService {
       );
     }
 
+    // tipster tips: odds, pick, match and the rest change only through the logged tools
+    if (tip.tipsterId) throw new BadRequestException(TIPSTER_TIP_EDIT_REFUSED);
     const { country, kickoffTime, ...rest } = dto;
     void country; // not a tips column
     const previousStatus = tip.status;
+    assertTipsterSettle(tip, rest.status ?? tip.status, false);
     if (kickoffTime) {
       const next = new Date(kickoffTime);
       // Moving a kickoff INTO the past is refused; other fields of a tip that
@@ -215,17 +239,39 @@ export class TipsService {
     return this.stripCreator(saved);
   }
 
+  /**
+   * Settle one tip. The row is locked for the check and the write, so two
+   * settles at once run one after the other: the second sees the first's
+   * result and gets 409 when it would change nothing.
+   */
   async updateStatus(id: string, dto: UpdateTipStatusDto): Promise<Tip> {
-    const tip = await this.tipRepository.findOne({ where: { id } });
-    if (!tip) throw new NotFoundException(`Tip with ID ${id} not found`);
-    assertSettleAllowed(dto.status, tip.status, tip.kickoffTime);
+    const saved = await this.tipRepository.manager.transaction(async (m) => {
+      const repo = m.getRepository(Tip);
+      const tip = await repo.findOne({
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!tip) throw new NotFoundException(`Tip with ID ${id} not found`);
+      assertTipsterSettle(tip, dto.status, dto.kickoffConfirmed === true);
+      assertSettleAllowed(dto.status, tip.status, tip.kickoffTime);
+      if (
+        tip.status !== TipStatus.PENDING &&
+        tip.status === dto.status &&
+        (dto.resultNotes === undefined ||
+          dto.resultNotes === tip.resultNotes) &&
+        (dto.homeScore === undefined || dto.homeScore === tip.homeScore) &&
+        (dto.awayScore === undefined || dto.awayScore === tip.awayScore)
+      )
+        throw new ConflictException(
+          `This tip is already settled as ${tip.status}`,
+        );
 
-    tip.status = dto.status;
-    if (dto.resultNotes !== undefined) tip.resultNotes = dto.resultNotes;
-    if (dto.homeScore !== undefined) tip.homeScore = dto.homeScore;
-    if (dto.awayScore !== undefined) tip.awayScore = dto.awayScore;
-
-    const saved = await this.tipRepository.save(tip);
+      tip.status = dto.status;
+      if (dto.resultNotes !== undefined) tip.resultNotes = dto.resultNotes;
+      if (dto.homeScore !== undefined) tip.homeScore = dto.homeScore;
+      if (dto.awayScore !== undefined) tip.awayScore = dto.awayScore;
+      return repo.save(tip);
+    });
     await this.invalidate();
     if (saved.status !== TipStatus.PENDING) await this.settle(saved.id);
     return saved;
@@ -285,6 +331,8 @@ export class TipsService {
         normaliseSearch(query.search),
         searchInFor(query),
         query.market ?? null,
+        sourceFor(query, this.seesScheduled(user)),
+        needsResultFor(query, this.seesScheduled(user)),
         page,
         limit,
       ],
@@ -311,6 +359,8 @@ export class TipsService {
         normaliseSearch(query.search),
         searchInFor(query),
         query.market ?? null,
+        sourceFor(query, this.seesScheduled(user)),
+        needsResultFor(query, this.seesScheduled(user)),
       ],
     )}`;
     let total = await this.cache.get<number>(countKey);
@@ -319,7 +369,17 @@ export class TipsService {
       await this.cache.set(countKey, total, 60_000);
     }
 
-    // No join: LIMIT/OFFSET applies directly (one cheap query for the page).
+    // No join for house lists: LIMIT/OFFSET applies directly (one cheap query
+    // for the page). Admin lists that include tipster tips join the profile
+    // (many-to-one, so LIMIT/OFFSET stays safe) to show whose tip it is.
+    if (sourceFor(query, this.seesScheduled(user)) !== 'house') {
+      qb.leftJoin('tip.tipster', 'tp').addSelect([
+        'tp.id',
+        'tp.handle',
+        'tp.displayName',
+        'tp.status',
+      ]);
+    }
     const dir = feedOrder(query);
     const rows = await qb
       .orderBy('tip.kickoffTime', dir)
@@ -349,6 +409,17 @@ export class TipsService {
     showScheduled = false,
   ): void {
     if (!showScheduled) qb.andWhere(TipsService.PUBLISHED_SQL);
+    // `showScheduled` is the admin flag: only admins may ask for tipster tips.
+    const source = sourceFor(query, showScheduled);
+    if (source === 'house') qb.andWhere(TipsService.HOUSE_SQL);
+    else if (source === 'tipster') qb.andWhere('tip.tipsterId IS NOT NULL');
+    // tips a tipster withdrew are gone from every list and the settle queue
+    if (source !== 'house') qb.andWhere('tip.withdrawnAt IS NULL');
+    if (needsResultFor(query, showScheduled)) {
+      qb.andWhere('tip.status = :needsStatus AND tip.kickoffTime <= now()', {
+        needsStatus: TipStatus.PENDING,
+      });
+    }
     const effectiveVip = entitled ? query.isVip : false;
     const statuses = statusesFor(query);
     if (statuses.length === 0) {
@@ -423,6 +494,8 @@ export class TipsService {
         normaliseSearch(query.search),
         searchInFor(query),
         query.market ?? null,
+        sourceFor(query, this.seesScheduled(user)),
+        needsResultFor(query, this.seesScheduled(user)),
       ],
     )}`;
     const hit = await this.cache.get<TipFacets>(key);
@@ -564,6 +637,7 @@ export class TipsService {
         'tip.status',
       ])
       .where('tip.isVip = true')
+      .andWhere(TipsService.HOUSE_SQL)
       .andWhere('tip.status = :pending', { pending: TipStatus.PENDING })
       .andWhere(TipsService.PUBLISHED_SQL)
       .andWhere('tip.kickoffTime >= :start AND tip.kickoffTime <= :end', {
@@ -611,6 +685,7 @@ export class TipsService {
     const scope = (qb: SelectQueryBuilder<Tip>) => {
       qb.where('tip.status IN (:...settled)', { settled: SETTLED });
       qb.andWhere(TipsService.PUBLISHED_SQL);
+      qb.andWhere(TipsService.HOUSE_SQL);
       if (effective === 'free') qb.andWhere('tip.isVip = false');
       return qb;
     };
@@ -658,6 +733,11 @@ export class TipsService {
       await this.cache.set(key, tip, 30_000);
     }
 
+    // Tipster tips have no house tip page: only admins can read them by id.
+    if (tip.tipsterId && !this.seesScheduled(user)) {
+      throw new NotFoundException(`Tip with ID "${id}" not found`);
+    }
+
     // Scheduled tips do not exist for non-admins until they are published.
     if (
       tip.publishAt &&
@@ -683,7 +763,8 @@ export class TipsService {
         },
       });
     }
-    return this.stripCreator(tip);
+    // a copy: the cached object must keep its internal fields (tipsterId)
+    return this.stripCreator({ ...tip } as Tip);
   }
 
   /**
@@ -705,8 +786,10 @@ export class TipsService {
         .select('tip.status', 'status')
         .addSelect('COUNT(*)::int', 'count')
         .where(TipsService.PUBLISHED_SQL)
+        .andWhere(TipsService.HOUSE_SQL)
         .groupBy('tip.status')
         .getRawMany<{ status: TipStatus; count: number }>(),
+      // house tips only: tipster tips have their own record on their profile
       this.tipRepository
         .createQueryBuilder('tip')
         .select('tip.status', 'status')
@@ -715,6 +798,7 @@ export class TipsService {
         .addSelect('tip.kickoffTime', 'kickoffTime')
         .where('tip.status IN (:...settled)', { settled: SETTLED })
         .andWhere(TipsService.PUBLISHED_SQL)
+        .andWhere(TipsService.HOUSE_SQL)
         .getRawMany<SettledTipRow>(),
     ]);
 
@@ -762,6 +846,10 @@ export class TipsService {
       tip.createdBy = { id: tip.createdById } as User;
     }
     delete (tip as Partial<Tip>).createdById; // internal; response shape is unchanged
+    delete (tip as Partial<Tip>).tipsterId; // internal; admins get `tipster` when joined
+    if (!tip.tipster) delete (tip as Partial<Tip>).tipster;
+    // only set on tipster tips (admin views); house responses keep their shape
+    if (!tip.reasoningHiddenAt) delete (tip as Partial<Tip>).reasoningHiddenAt;
     return tip;
   }
 
@@ -866,6 +954,19 @@ function statusesFor(query: QueryTipsDto): TipStatus[] {
   return query.status ? byView.filter((s) => s === query.status) : byView;
 }
 
+/** Which tips a list covers: house for everyone; admins may ask for tipster or all. */
+function sourceFor(
+  query: QueryTipsDto,
+  admin: boolean,
+): 'house' | 'tipster' | 'all' {
+  return admin && query.source ? query.source : 'house';
+}
+
+/** Admin queue filter: pending tips whose kickoff has passed. */
+function needsResultFor(query: QueryTipsDto, admin: boolean): boolean {
+  return admin && query.needsResult === true;
+}
+
 /** Results read newest first; everything else soonest first. */
 function feedOrder(query: QueryTipsDto): 'ASC' | 'DESC' {
   if (query.view === 'results') return 'DESC';
@@ -873,6 +974,36 @@ function feedOrder(query: QueryTipsDto): 'ASC' | 'DESC' {
     return 'DESC';
   }
   return 'ASC';
+}
+
+/**
+ * Tipster tips: a withdrawn tip is never settled, a tip voided with a strike
+ * is final, and won/lost need the admin to confirm the real kickoff was after
+ * the tip was posted (the settle page asks; "posted after the match started"
+ * goes through the strike path).
+ */
+export function assertTipsterSettle(
+  tip: Pick<Tip, 'tipsterId' | 'withdrawnAt' | 'status'> &
+    Partial<Pick<Tip, 'resultNotes'>>,
+  next: TipStatus,
+  kickoffConfirmed: boolean,
+): void {
+  if (!tip.tipsterId) return;
+  if (tip.withdrawnAt)
+    throw new BadRequestException('The tipster withdrew this tip');
+  if (tip.resultNotes?.startsWith(STRIKE_NOTE))
+    throw new ConflictException(
+      'This tip was voided with a strike: that is final and it cannot be settled again',
+    );
+  if (
+    next !== tip.status &&
+    (next === TipStatus.WON || next === TipStatus.LOST) &&
+    !kickoffConfirmed
+  ) {
+    throw new BadRequestException(
+      'Confirm the real kickoff was after the tip was posted before settling a tipster tip',
+    );
+  }
 }
 
 /**
