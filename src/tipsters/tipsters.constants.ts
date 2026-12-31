@@ -63,8 +63,11 @@ export const USER_EDITS_PER_MINUTE = 12;
 export const USER_PROFILE_CHANGES_PER_MINUTE = 6;
 export const USER_APPLIES_PER_MINUTE = 5;
 
-/** A tipster cannot have two tips with the same team kicking off within this many hours of each other. */
-export const SAME_TEAM_WINDOW_HOURS = 60;
+/**
+ * A tipster cannot have two tips with the same team kicking off within this many hours of each other. 36 hours, so a
+ * club's real Saturday then Monday games are both allowed.
+ */
+export const SAME_TEAM_WINDOW_HOURS = 36;
 
 /** resultNotes prefix of a tip voided with a strike (also how a repeat strike or a re-settle is refused). */
 export const STRIKE_NOTE = 'Voided: posted after kick-off or wrong fixture.';

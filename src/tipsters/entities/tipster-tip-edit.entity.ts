@@ -8,6 +8,7 @@ import {
   PrimaryGeneratedColumn,
 } from 'typeorm';
 import { Tip } from '../../tips/entities/tip.entity';
+import { User } from '../../users/entities/user.entity';
 import { TipsterProfile } from './tipster-profile.entity';
 
 /**
@@ -54,6 +55,17 @@ export class TipsterTipEdit {
   /** Admin corrections: why (shown in the admin log). */
   @Column({ type: 'varchar', length: 400, nullable: true })
   reason!: string | null;
+
+  /** The admin who made the change (admin drawer only, never public); null for the tipster's own changes. */
+  @Column({ type: 'uuid', nullable: true })
+  adminId!: string | null;
+
+  @ManyToOne(() => User, { onDelete: 'SET NULL' })
+  @JoinColumn({
+    name: 'adminId',
+    foreignKeyConstraintName: 'FK_tipster_tip_edits_admin',
+  })
+  admin?: User;
 
   @CreateDateColumn({ type: 'timestamptz' })
   editedAt!: Date;

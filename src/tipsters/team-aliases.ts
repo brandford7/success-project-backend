@@ -182,3 +182,51 @@ export const GENERIC_TOKENS = new Set([
   'of',
   'and',
 ]);
+
+/**
+ * Different clubs that the word rules would read as one: [shorter name,
+ * longer name]. The words the longer name adds (after aliases) mark the other
+ * club, so "Barcelona SC" is not "Barcelona" and "Paris FC" is not "PSG",
+ * while "Accra Hearts of Oak" is still "Hearts of Oak".
+ */
+export const DIFFERENT_CLUBS: Array<[string, string]> = [
+  ['paris saint germain', 'paris fc'],
+  ['hearts', 'hearts of oak'],
+  ['rangers', 'queens park rangers'],
+  ['barcelona', 'barcelona sc'],
+  ['liverpool', 'liverpool montevideo'],
+  ['al hilal', 'al hilal omdurman'],
+  ['nacional', 'nacional madeira'],
+  ['everton', 'everton de vina'],
+  ['al ahli', 'al ahli doha'],
+  ['al ahli', 'al ahly'],
+  ['arsenal', 'arsenal tula'],
+  ['arsenal', 'arsenal de sarandi'],
+];
+
+/**
+ * Words that mark a reserve, youth or women's side: a name with one of these
+ * is a different team from the same club's first team (and from another
+ * kind of side). Read with the bracketed tags, so "Arsenal (W)" counts.
+ */
+export const SIDE_MARKERS: Record<string, string> = {
+  ii: 'reserves',
+  b: 'reserves',
+  reserve: 'reserves',
+  reserves: 'reserves',
+  u17: 'u17',
+  u18: 'u18',
+  u19: 'u19',
+  u20: 'u20',
+  u21: 'u21',
+  u23: 'u23',
+  women: 'women',
+  womens: 'women',
+  ladies: 'women',
+  w: 'women',
+  wfc: 'women',
+  feminine: 'women',
+  femenino: 'women',
+  femminile: 'women',
+  frauen: 'women',
+};

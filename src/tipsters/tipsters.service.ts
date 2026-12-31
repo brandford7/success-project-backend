@@ -109,7 +109,13 @@ export interface TipEditEntry {
   from: unknown;
   to: unknown;
   at: Date;
+  /** admin drawer only: who acted (the admin's email) and why */
+  adminName?: string | null;
+  reason?: string | null;
 }
+
+/** Edit-log entries only admins see (the strike itself shows publicly as the void note). */
+const ADMIN_ONLY_EDIT_FIELDS = new Set(['strike']);
 
 /** The tipster's own view of a tip: when it locks, until when it can be withdrawn. */
 export interface OwnTipView extends TipsterTipView {
@@ -186,6 +192,16 @@ const USER_LIMITS = {
     message: 'Too many attempts at once: wait a minute and try again',
   },
 } as const;
+
+/** A settle-page warning on a tipster tip. */
+export interface SettleFlag {
+  kind: 'kickoff-differs' | 'posted-near-kickoff' | 'same-kickoff';
+  /** house tip, another tipster, or this tipster's own other tip(s) */
+  source: 'house' | 'tipster' | 'own';
+  kickoffTime: Date;
+  /** same-kickoff: how many of the tipster's tips share this kickoff */
+  count?: number;
+}
 
 export const ONE_TIP_PER_MATCH =
   'You already posted a tip for this match: one tip per match, whatever the market (withdrawn tips count)';
@@ -342,9 +358,15 @@ export class TipstersService {
   }
 
   /** The edit log per tip id, oldest first, one entry per changed field. */
+  /**
+   * The edit log of each tip, oldest first. Public and tipster views never
+   * say which admin acted and leave out admin-only entries (strikes); the
+   * admin view (adminView) adds the admin's email and the reason.
+   */
   private async editLog(
     ids: string[],
     m: EntityManager = this.dataSource.manager,
+    adminView = false,
   ): Promise<Map<string, TipEditEntry[]>> {
     const out = new Map<string, TipEditEntry[]>();
     if (!ids.length) return out;
@@ -354,22 +376,30 @@ export class TipstersService {
         actor: string;
         changes: Record<string, { from: unknown; to: unknown }>;
         editedAt: Date;
+        reason?: string | null;
+        adminEmail?: string | null;
       }>
     >(
-      `SELECT "tipId", actor, changes, "editedAt" FROM tipster_tip_edits
-        WHERE "tipId" = ANY($1::uuid[]) ORDER BY "editedAt" ASC, id ASC`,
+      `SELECT e."tipId", e.actor, e.changes, e."editedAt", e.reason, u.email AS "adminEmail"
+         FROM tipster_tip_edits e LEFT JOIN users u ON u.id = e."adminId"
+        WHERE e."tipId" = ANY($1::uuid[]) ORDER BY e."editedAt" ASC, e.id ASC`,
       [ids],
     );
     for (const r of rows) {
       const list = out.get(r.tipId) ?? [];
-      for (const [field, c] of Object.entries(r.changes ?? {}))
+      for (const [field, c] of Object.entries(r.changes ?? {})) {
+        if (!adminView && ADMIN_ONLY_EDIT_FIELDS.has(field)) continue;
         list.push({
           by: r.actor === 'admin' ? 'admin' : 'tipster',
           field,
           from: c?.from ?? null,
           to: c?.to ?? null,
           at: new Date(r.editedAt),
+          ...(adminView && r.actor === 'admin'
+            ? { adminName: r.adminEmail ?? null, reason: r.reason ?? null }
+            : {}),
         });
+      }
       out.set(r.tipId, list);
     }
     return out;
@@ -658,12 +688,13 @@ export class TipstersService {
   }
 
   /**
-   * Same team within 60 hours: a tipster cannot post a second tip involving
+   * Same team within 36 hours: a tipster cannot post a second tip involving
    * either team of this one while another of their tips with that team kicks
-   * off within 60 hours either side, whatever the spelling ("Man Utd",
+   * off within 36 hours either side, whatever the spelling ("Man Utd",
    * "Manchester United (ENG)", "Spurs" / "Tottenham": team-match.ts). Stops
-   * hedging one match under several names, and a fake kickoff a day or two
-   * away. Withdrawn tips count, as for the exact fixture (round 2): withdrawing
+   * hedging one match under several names, and a fake kickoff a day away.
+   * Different names at the identical kickoff ("The Red Devils vs The Reds")
+   * are flagged for the admin by settleChecks and the admin drawer. Withdrawn tips count, as for the exact fixture (round 2): withdrawing
    * a tip cannot be used to post the other side under another name.
    */
   private async assertNoSameTeam(
@@ -1162,13 +1193,37 @@ export class TipstersService {
         order: { kickoffTime: 'DESC', id: 'DESC' },
         take: 20,
       }),
-      this.dataSource.getRepository(TipsterProfileEdit).find({
-        where: { profileId: p.id },
-        order: { editedAt: 'DESC' },
-        take: 30,
-      }),
+      this.dataSource.query<
+        Array<{
+          field: string;
+          action: string;
+          oldValue: string | null;
+          newValue: string | null;
+          editedAt: Date;
+          adminEmail: string | null;
+        }>
+      >(
+        `SELECT e.field, e.action, e."oldValue", e."newValue", e."editedAt", u.email AS "adminEmail"
+           FROM tipster_profile_edits e LEFT JOIN users u ON u.id = e."adminId"
+          WHERE e."profileId" = $1 ORDER BY e."editedAt" DESC LIMIT 30`,
+        [p.id],
+      ),
     ]);
-    const edits = await this.editLog(recent.map((t) => t.id));
+    const edits = await this.editLog(
+      recent.map((t) => t.id),
+      undefined,
+      true,
+    );
+    const sameKickoff = await this.dataSource.query<
+      Array<{ kickoffTime: Date; count: number; matches: string[] }>
+    >(
+      `SELECT "kickoffTime", count(*)::int AS count, array_agg(match ORDER BY "createdAt") AS matches
+         FROM tips
+        WHERE "tipsterId" = $1 AND "withdrawnAt" IS NULL
+        GROUP BY "kickoffTime" HAVING count(*) >= 2
+        ORDER BY "kickoffTime" DESC LIMIT 20`,
+      [p.id],
+    );
     const withdrawnCount = await this.tips.count({
       where: { tipsterId: p.id, withdrawnAt: Not(IsNull()) },
     });
@@ -1185,6 +1240,12 @@ export class TipstersService {
       },
       user: user[0] ?? null,
       stats,
+      /** two or more live tips at the identical kickoff: check for hedging under other names */
+      sameKickoff: sameKickoff.map((g) => ({
+        kickoffTime: g.kickoffTime,
+        count: Number(g.count),
+        matches: g.matches ?? [],
+      })),
       recentTips: recent.map((t) => ({
         ...toOwnTipView(t, new Date(), edits.get(t.id) ?? []),
         withdrawnAt: t.withdrawnAt ?? null,
@@ -1197,6 +1258,7 @@ export class TipstersService {
         oldValue: e.oldValue,
         newValue: e.newValue,
         editedAt: e.editedAt,
+        adminName: e.adminEmail ?? null,
       })),
     };
   }
@@ -1378,7 +1440,7 @@ export class TipstersService {
       }
       await m
         .getRepository(TipsterProfileEdit)
-        .insert(log.map((l) => ({ ...l, profileId: p.id })));
+        .insert(log.map((l) => ({ ...l, profileId: p.id, adminId: admin.id })));
       p.pendingDisplayName = null;
       p.pendingBio = null;
       p.pendingLeagues = null;
@@ -1424,10 +1486,10 @@ export class TipstersService {
         tipId: tip.id,
         tipsterId: tip.tipsterId,
         actor: 'admin',
+        adminId: admin.id,
         reason: reason.trim().slice(0, 400),
         changes: { odds: { from: prev, to: next } },
       });
-      void admin;
       return {
         tipId: tip.id,
         odds: next,
@@ -1466,10 +1528,10 @@ export class TipstersService {
         tipId: tip.id,
         tipsterId: tip.tipsterId,
         actor: 'admin',
+        adminId: admin.id,
         reason: reason.trim().slice(0, 400),
         changes: { reasoningHidden: { from: false, to: true } },
       });
-      void admin;
       return { tipId: tip.id, reasoningHiddenAt: tip.reasoningHiddenAt };
     });
     await this.invalidate(true);
@@ -1482,7 +1544,7 @@ export class TipstersService {
    * tipster) has the same fixture with a different kickoff, or a kickoff within
    * 2 hours of the posted time (or before it). "The same fixture" is the same
    * fixture key, or both teams the same under another spelling (team-match.ts),
-   * within 60 hours.
+   * within 36 hours.
    */
   async settleChecks(ids: string[]) {
     const uniq = [...new Set(ids)].slice(0, 200);
@@ -1527,16 +1589,27 @@ export class TipstersService {
       const teams = fixtureTeamNames(t.match);
       const kickoff = new Date(t.kickoffTime).getTime();
       const posted = new Date(t.createdAt).getTime();
-      const flags: Array<{
-        kind: 'kickoff-differs' | 'posted-near-kickoff';
-        source: 'house' | 'tipster';
-        kickoffTime: Date;
-      }> = [];
+      const flags: SettleFlag[] = [];
+      // the tipster's own tips at the identical kickoff, whatever the names ("MUN vs LIV")
+      const sameKickoff = keyed.filter(
+        (o) => o.tipsterId === t.tipsterId && o.at === kickoff,
+      ).length;
+      if (sameKickoff >= 2)
+        flags.push({
+          kind: 'same-kickoff',
+          source: 'own',
+          kickoffTime: new Date(kickoff),
+          count: sameKickoff,
+        });
       for (const o of keyed) {
         if (o.id === t.id) continue;
         if (Math.abs(o.at - kickoff) > windowMs) continue; // another meeting
         if (!(key && o.key === key) && !sameFixture(teams, o.teams)) continue;
-        const source = o.tipsterId ? 'tipster' : 'house';
+        const source = !o.tipsterId
+          ? 'house'
+          : o.tipsterId === t.tipsterId
+            ? 'own'
+            : 'tipster';
         if (o.at !== kickoff)
           flags.push({
             kind: 'kickoff-differs',
@@ -1594,6 +1667,15 @@ export class TipstersService {
       strikes: number;
     }>;
     const row = rows[0];
+    // who struck it, for the admin drawer (never public)
+    await this.dataSource.getRepository(TipsterTipEdit).insert({
+      tipId: tip.id,
+      tipsterId: tip.tipsterId,
+      actor: 'admin',
+      adminId: admin.id,
+      reason: why.slice(0, 400),
+      changes: { strike: { from: false, to: true } },
+    });
     await this.invalidate(true);
     const strikes = Number(row?.strikes ?? 0);
     return {

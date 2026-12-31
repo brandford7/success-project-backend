@@ -87,7 +87,7 @@ function setup(
     postedToday?: number;
     duplicate?: boolean;
     ownTip?: Tip | null;
-    /** the tipster's tips within 60 hours (same-team check) */
+    /** the tipster's tips within 36 hours (same-team check) */
     nearby?: Array<{ match: string }>;
   } = {},
 ) {
@@ -1152,7 +1152,7 @@ describe('TipstersService: sitemap', () => {
 describe('TipstersService: QA round 3', () => {
   const admin = user({ id: 'admin1' }, ['admin']);
 
-  describe('same team within 60 hours (H2)', () => {
+  describe('same team within 36 hours (H2)', () => {
     it.each([
       'Man Utd vs Liverpool',
       'Man United v Liverpool FC',
@@ -1194,7 +1194,7 @@ describe('TipstersService: QA round 3', () => {
       const sql = manager.query.mock.calls
         .map((c: unknown[]) => String(c[0]))
         .find((q: string) => q.includes('SELECT match FROM tips'));
-      expect(sql).toContain("interval '60 hours'");
+      expect(sql).toContain("interval '36 hours'");
     });
   });
 
@@ -1339,8 +1339,8 @@ describe('TipstersService: QA round 3', () => {
       {
         id: 'house1',
         match: 'Manchester United v Liverpool FC',
-        // 40 hours later: a fake kickoff outside the old 36-hour window
-        kickoffTime: new Date('2027-01-12T07:00:00Z'),
+        // 30 hours later: another kickoff for the same fixture
+        kickoffTime: new Date('2027-01-11T21:00:00Z'),
         tipsterId: null,
         fixtureKey: null,
       },
@@ -1356,5 +1356,229 @@ describe('TipstersService: QA round 3', () => {
     expect(r.data[0].flags.map((f) => [f.kind, f.source])).toEqual([
       ['kickoff-differs', 'house'],
     ]);
+  });
+});
+
+describe('TipstersService: QA round 4', () => {
+  const admin = user({ id: 'admin1' }, ['admin']);
+
+  describe('same kickoff hedging (H1)', () => {
+    const kickoff = new Date('2027-01-10T15:00:00Z');
+    const own = (id: string, match: string) => ({
+      id,
+      match,
+      kickoffTime: kickoff,
+      tipsterId: PID,
+      fixtureKey: null,
+    });
+
+    it('flags three nickname tips at one kickoff, with the count', async () => {
+      const { svc, tips, dataSource } = setup();
+      tips.find.mockResolvedValue([
+        tipRow({
+          match: 'Manchester United vs Liverpool',
+          kickoffTime: kickoff,
+          createdAt: new Date('2027-01-09T12:00:00Z'),
+          fixtureKey: 'liverpool | manchester united',
+        }),
+      ]);
+      dataSource.query.mockResolvedValueOnce([
+        own(TID, 'Manchester United vs Liverpool'),
+        own('t2', 'The Red Devils vs The Reds'),
+        own('t3', 'MUN vs LIV'),
+      ]);
+      const r = await svc.settleChecks([TID]);
+      expect(r.data[0].flagged).toBe(true);
+      expect(r.data[0].flags).toContainEqual({
+        kind: 'same-kickoff',
+        source: 'own',
+        kickoffTime: kickoff,
+        count: 3,
+      });
+    });
+
+    it('one tip at that kickoff, or another tipster at the same time, is not flagged', async () => {
+      const { svc, tips, dataSource } = setup();
+      tips.find.mockResolvedValue([
+        tipRow({
+          match: 'Arsenal vs Chelsea',
+          kickoffTime: kickoff,
+          createdAt: new Date('2027-01-09T12:00:00Z'),
+          fixtureKey: 'arsenal | chelsea',
+        }),
+      ]);
+      dataSource.query.mockResolvedValueOnce([
+        own(TID, 'Arsenal vs Chelsea'),
+        { ...own('x', 'Real Madrid vs Getafe'), tipsterId: 'someone-else' },
+        { ...own('h', 'Lazio vs Roma'), tipsterId: null },
+      ]);
+      const r = await svc.settleChecks([TID]);
+      expect(r.data[0].flags.some((f) => f.kind === 'same-kickoff')).toBe(
+        false,
+      );
+    });
+
+    it('withdrawn tips are not counted (the query skips them)', async () => {
+      const { svc, tips, dataSource } = setup();
+      tips.find.mockResolvedValue([
+        tipRow({ kickoffTime: kickoff, fixtureKey: 'arsenal | chelsea' }),
+      ]);
+      dataSource.query.mockResolvedValueOnce([own(TID, 'Arsenal vs Chelsea')]);
+      await svc.settleChecks([TID]);
+      expect(dataSource.query.mock.calls[0][0]).toContain(
+        '"withdrawnAt" IS NULL',
+      );
+    });
+
+    it('the admin drawer lists same-kickoff groups', async () => {
+      const { svc, profiles, dataSource } = setup();
+      profiles.findOne.mockResolvedValue(profile());
+      dataSource.query.mockImplementation(async (sql: string) =>
+        sql.includes('HAVING count(*) >= 2')
+          ? [
+              {
+                kickoffTime: kickoff,
+                count: '3',
+                matches: ['Manchester United vs Liverpool', 'MUN vs LIV', 'X'],
+              },
+            ]
+          : [],
+      );
+      const d = await svc.adminGet(PID);
+      expect(d.sameKickoff).toEqual([
+        {
+          kickoffTime: kickoff,
+          count: 3,
+          matches: ['Manchester United vs Liverpool', 'MUN vs LIV', 'X'],
+        },
+      ]);
+      const sql = dataSource.query.mock.calls
+        .map((c: any[]) => c[0] as string)
+        .find((s: string) => s.includes('HAVING'));
+      expect(sql).toContain('"withdrawnAt" IS NULL');
+    });
+  });
+
+  describe('which admin acted (Low)', () => {
+    it('odds correction and hidden reasoning record the admin id', async () => {
+      const a = setup();
+      a.tipEditRepo.insert = jest.fn().mockResolvedValue({});
+      await a.svc.correctOdds(admin, TID, 1.6, 'Best price was 1.60');
+      expect(a.tipEditRepo.insert.mock.calls[0][0]).toMatchObject({
+        actor: 'admin',
+        adminId: 'admin1',
+      });
+      const b = setup({ ownTip: tipRow({ reasoning: 'some text' }) });
+      b.tipEditRepo.insert = jest.fn().mockResolvedValue({});
+      await b.svc.hideReasoning(admin, TID, 'Contact in text');
+      expect(b.tipEditRepo.insert.mock.calls[0][0]).toMatchObject({
+        adminId: 'admin1',
+      });
+    });
+
+    it('a strike writes an admin-only log row with the admin id and reason', async () => {
+      const { svc, tips, dataSource, profileEditRepo } = setup();
+      tips.findOne = jest.fn().mockResolvedValue(tipRow());
+      dataSource.query.mockResolvedValueOnce([{ strikes: 1 }]);
+      await svc.strike(admin, TID, 'Posted after kick-off');
+      expect(dataSource.getRepository).toHaveBeenCalledWith(TipsterTipEdit);
+      expect(profileEditRepo.insert).toHaveBeenCalledWith({
+        tipId: TID,
+        tipsterId: PID,
+        actor: 'admin',
+        adminId: 'admin1',
+        reason: 'Posted after kick-off',
+        changes: { strike: { from: false, to: true } },
+      });
+    });
+
+    it('name and bio decisions record the admin id', async () => {
+      const { svc, profileEditRepo } = setup({
+        profile: profile({
+          pendingDisplayName: 'Kofi Picks',
+          pendingBio: 'New bio text',
+        }),
+      });
+      await svc.reviewChanges(admin, PID, true);
+      const rows = profileEditRepo.insert.mock.calls[0][0];
+      expect(rows.length).toBeGreaterThan(0);
+      for (const r of rows) expect(r.adminId).toBe('admin1');
+    });
+
+    const logRows = [
+      {
+        tipId: TID,
+        actor: 'admin',
+        changes: { odds: { from: 1.85, to: 1.6 } },
+        editedAt: new Date(),
+        reason: 'Best price',
+        adminEmail: 'ops@example.com',
+      },
+      {
+        tipId: TID,
+        actor: 'admin',
+        changes: { strike: { from: false, to: true } },
+        editedAt: new Date(),
+        reason: 'Late post',
+        adminEmail: 'ops@example.com',
+      },
+    ];
+
+    it('the admin drawer shows who acted and the strike entry', async () => {
+      const { svc, profiles, tips, manager } = setup();
+      profiles.findOne.mockResolvedValue(profile());
+      tips.find.mockResolvedValue([tipRow()]);
+      manager.query.mockImplementation(async (sql: string) =>
+        sql.includes('FROM tipster_tip_edits') ? logRows : [],
+      );
+      const d = await svc.adminGet(PID);
+      expect(manager.query.mock.calls[0][0]).toContain('LEFT JOIN users');
+      const edits = d.recentTips[0].edits;
+      expect(edits.map((e: any) => [e.field, e.adminName, e.reason])).toEqual([
+        ['odds', 'ops@example.com', 'Best price'],
+        ['strike', 'ops@example.com', 'Late post'],
+      ]);
+    });
+
+    it('the public page never shows the admin or the strike entry', async () => {
+      const { svc, profiles, qb, manager } = setup();
+      profiles.findOne.mockResolvedValue(profile());
+      qb.getManyAndCount.mockResolvedValue([
+        [tipRow({ status: TipStatus.WON })],
+        1,
+      ]);
+      manager.query.mockImplementation(async (sql: string) =>
+        sql.includes('FROM tipster_tip_edits') ? logRows : [],
+      );
+      const all = JSON.stringify(await svc.getPublic('kofi_tips'));
+      expect(all).not.toContain('ops@example.com');
+      expect(all).not.toContain('Late post');
+      expect(all).not.toContain('"strike"');
+      expect(all).not.toContain('adminName');
+    });
+
+    it('the profile log in the drawer includes the admin email', async () => {
+      const { svc, profiles, dataSource } = setup();
+      profiles.findOne.mockResolvedValue(profile());
+      dataSource.query.mockImplementation(async (sql: string) =>
+        sql.includes('FROM tipster_profile_edits')
+          ? [
+              {
+                field: 'displayName',
+                action: 'approved',
+                oldValue: 'Kofi',
+                newValue: 'Kofi Picks',
+                editedAt: new Date(),
+                adminEmail: 'ops@example.com',
+              },
+            ]
+          : [],
+      );
+      const d = await svc.adminGet(PID);
+      expect(d.profileEdits[0]).toMatchObject({
+        field: 'displayName',
+        adminName: 'ops@example.com',
+      });
+    });
   });
 });

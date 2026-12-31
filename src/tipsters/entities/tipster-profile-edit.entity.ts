@@ -7,6 +7,7 @@ import {
   ManyToOne,
   PrimaryGeneratedColumn,
 } from 'typeorm';
+import { User } from '../../users/entities/user.entity';
 import { TipsterProfile } from './tipster-profile.entity';
 
 /**
@@ -44,6 +45,17 @@ export class TipsterProfileEdit {
 
   @Column({ type: 'text', nullable: true })
   newValue!: string | null;
+
+  /** The admin who made the change (admin drawer only, never public); null for the tipster's own changes. */
+  @Column({ type: 'uuid', nullable: true })
+  adminId!: string | null;
+
+  @ManyToOne(() => User, { onDelete: 'SET NULL' })
+  @JoinColumn({
+    name: 'adminId',
+    foreignKeyConstraintName: 'FK_tipster_profile_edits_admin',
+  })
+  admin?: User;
 
   @CreateDateColumn({ type: 'timestamptz' })
   editedAt!: Date;

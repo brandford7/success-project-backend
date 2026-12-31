@@ -15,12 +15,21 @@
  *    Madrid", "Sheffield United" / "Sheffield Wednesday"); or when the trigram
  *    similarity of the two names is 0.75 or more.
  *
+ * Never the same team: the pairs in DIFFERENT_CLUBS (team-aliases.ts: "PSG"
+ * / "Paris FC", "Hearts" / "Hearts of Oak", "Al Ahli" / "Al Ahly", ...), and a
+ * reserve, youth or women's side against another kind of side (SIDE_MARKERS:
+ * "Bayern Munich II", "Arsenal U21", "Manchester United Women").
+ *
  * Decided: "Inter" (Internazionale, by alias) and "Inter Miami" are different
  * teams. Short names with no word of 4+ letters ("AEK") only match by trigram.
- * Known over-match: clubs that share a distinctive word where one name is a
- * shorter form of the other ("Arsenal" / "Arsenal Tula", "Al Ahly" / "Al Ahli").
  */
-import { GENERIC_TOKENS, TEAM_ALIASES, TOKEN_ALIASES } from './team-aliases';
+import {
+  DIFFERENT_CLUBS,
+  GENERIC_TOKENS,
+  SIDE_MARKERS,
+  TEAM_ALIASES,
+  TOKEN_ALIASES,
+} from './team-aliases';
 import { near, normalizeText } from './tipster-text';
 
 const AFFIXES = new Set(['fc', 'afc', 'cf', 'sc', 'the']);
@@ -31,9 +40,43 @@ export interface TeamName {
   words: string[];
   /** words that are not generic (all words when every word is generic) */
   distinctive: string[];
+  /** every word seen: as typed (affixes kept), and after aliases */
+  allWords: Set<string>;
+  /** reserve / youth / women's side markers, sorted ("" for a first team) */
+  side: string;
+}
+
+const cleanWords = (s: string) =>
+  normalizeText(s)
+    .replace(/\./g, '')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+
+/** Each different-club pair: the longer club's words, and the words it adds to the shorter name. */
+const CLUB_EXCEPTIONS = DIFFERENT_CLUBS.map(([short, long]) => {
+  const s = new Set(cleanWords(short));
+  const all = cleanWords(long);
+  return { all, extra: all.filter((w) => !s.has(w)) };
+});
+
+/** One name is the longer club of a pair and the other lacks the words that make it that club. */
+function differentClubs(a: TeamName, b: TeamName): boolean {
+  const has = (t: TeamName, ws: string[]) => ws.every((w) => t.allWords.has(w));
+  return CLUB_EXCEPTIONS.some(
+    (e) =>
+      (has(a, e.all) && !has(b, e.extra)) ||
+      (has(b, e.all) && !has(a, e.extra)),
+  );
 }
 
 export function teamName(raw: string): TeamName {
+  const typed = cleanWords(String(raw ?? '').slice(0, 120));
+  const side = [...new Set(typed.map((w) => SIDE_MARKERS[w]).filter(Boolean))]
+    .sort()
+    .join(' ');
   const base = normalizeText(String(raw ?? '').slice(0, 120))
     .replace(/\([^)]{0,40}\)|\[[^\]]{0,40}\]/g, ' ')
     .replace(/\./g, '')
@@ -55,11 +98,14 @@ export function teamName(raw: string): TeamName {
     const again = TEAM_ALIASES[words.join(' ')];
     if (again) words = again.split(' ');
   }
+  words = words.filter((w) => !SIDE_MARKERS[w] || words.length === 1);
   const distinctive = words.filter((w) => !GENERIC_TOKENS.has(w));
   return {
     name: words.join(' '),
     words,
     distinctive: distinctive.length ? distinctive : words,
+    allWords: new Set([...typed, ...words]),
+    side,
   };
 }
 
@@ -87,6 +133,8 @@ export function sameTeam(a: string | TeamName, b: string | TeamName): boolean {
   const ta = typeof a === 'string' ? teamName(a) : a;
   const tb = typeof b === 'string' ? teamName(b) : b;
   if (!ta.name || !tb.name) return false;
+  if (ta.side !== tb.side) return false;
+  if (differentClubs(ta, tb)) return false;
   if (ta.name === tb.name) return true;
   const shared = ta.distinctive.some(
     (x) => x.length >= 4 && tb.distinctive.some((y) => sameWord(x, y)),

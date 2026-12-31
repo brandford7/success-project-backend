@@ -118,3 +118,109 @@ describe('fixtures', () => {
     ).toBe(true);
   });
 });
+
+/** QA4 (tipsters-qa4/scripts/teams.js): second post after the first, by one tipster. */
+describe('QA4 pairs', () => {
+  const caught: Array<[string, string]> = [
+    ['Al Hilal vs Al Nassr', 'Al-Hilal vs Al-Nassr'],
+    ['Al Hilal vs Al Nassr', 'Al Hilal SFC vs Al Nassr FC'],
+    ['Al Hilal vs Al Nassr', 'Hilal vs Nassr'],
+    ['Al Hilal vs Al Nassr', 'Al Hilal Riyadh vs Al Nassr Riyadh'],
+    ['Al Ittihad vs Al Ahli', 'Al Etihad vs Al Ahli'],
+    ['Manchester United vs Liverpool', 'Man Utd vs Liverpool'],
+    ['Manchester United vs Liverpool', 'Manchester Utd vs Liverpool FC'],
+    ['Manchester United vs Liverpool', 'United Manchester vs Liverpool'],
+    [
+      'Manchester United vs Liverpool',
+      'Man United (England) vs Liverpool (England)',
+    ],
+    [
+      'Manchester United vs Liverpool',
+      'Manchester United Premier League vs Liverpool',
+    ],
+    ['Manchester United vs Liverpool', 'Manchester Utd. vs Liverpool F.C.'],
+    [
+      'Manchester United vs Liverpool',
+      'Manchester United England vs Liverpool England',
+    ],
+    ['Manchester United vs Liverpool', 'Mancheter United vs Liverpol'],
+    ['Arsenal vs Chelsea', 'Arsenal London vs Chelsea London'],
+    ['Arsenal vs Chelsea', 'Arsenal FC (ENG) vs Chelsea FC (ENG)'],
+    ['Bayern Munich vs Borussia Dortmund', 'FC Bayern München vs BVB 09'],
+    ['Bayern Munich vs Borussia Dortmund', 'Bayern vs Dortmund'],
+    ['Bayern Munich vs Borussia Dortmund', 'FCB vs BVB'],
+    ['Red Star Belgrade vs Partizan', 'Crvena Zvezda vs Partizan Belgrade'],
+    ['FC Koln vs Union Berlin', 'Cologne vs Union Berlin'],
+    ['Napoli vs Lazio', 'Naples vs Lazio'],
+    ['Sporting CP vs Benfica', 'Sporting Clube de Portugal vs Benfica'],
+    ['Sporting CP vs Benfica', 'Sporting Lisbon vs SL Benfica'],
+    ['Olympiacos vs Panathinaikos', 'Olympiakos vs Panathinaikos'],
+    ['Zamalek vs Al Ahly', 'Zamalik vs Ahly'],
+    ['Young Africans vs Simba SC', 'Yanga vs Simba'],
+    ['Young Africans vs Simba SC', 'Yanga SC vs Simba Sports Club'],
+    ['Asante Kotoko vs Hearts of Oak', 'Kotoko vs Accra Hearts of Oak'],
+    ['Asante Kotoko vs Hearts of Oak', 'Kumasi Asante Kotoko vs Hearts'],
+    ['Enyimba vs Kano Pillars', 'Enyimba FC vs Kano Pillars FC'],
+    ['Paris Saint-Germain vs Marseille', 'PSG vs OM'],
+    ['Paris Saint-Germain vs Marseille', 'Paris SG vs Olympique de Marseille'],
+    ['Inter vs AC Milan', 'Internazionale vs Milan'],
+    ['Inter vs AC Milan', 'Inter Milan vs Milan AC'],
+    ['Juventus vs Torino', 'Juve vs Toro'],
+    ['Atletico Madrid vs Real Madrid', 'Atleti vs Madrid'],
+    ['Manchester United vs Liverpool', 'Manchester United VS. Liverpool'],
+    // same club by name: "Wydad AC" is Wydad, "Raja CA" is Raja
+    ['Wydad vs Raja', 'Wydad AC vs Raja CA'],
+    // controls
+    ['Brighton vs Chelsea', 'Brighton vs Chelsea'],
+    ['Manchester City vs Chelsea', 'Man City vs Spurs'],
+    ['Liverpool vs Everton', 'Liverpool vs Brentford'],
+    ['Bayern Munich II vs Unterhaching', 'Bayern Munchen II vs 1860 Munich'],
+    ['Arsenal Women vs Chelsea Women', 'Arsenal Ladies vs Spurs Ladies'],
+  ];
+  const allowed: Array<[string, string]> = [
+    ['Manchester United vs Liverpool', 'Manchester City vs Chelsea'],
+    ['Al Ahli vs Al Hilal', 'Al Ahly vs Zamalek'],
+    ['Real Madrid vs Getafe', 'Real Betis vs Sevilla'],
+    ['Sporting CP vs Benfica', 'Sporting Gijon vs Oviedo'],
+    ['Inter vs Juventus', 'Inter Miami vs LA Galaxy'],
+    ['Arsenal vs Chelsea', 'Arsenal Tula vs Torpedo Moscow'],
+    ['Paris Saint-Germain vs Lyon', 'Paris FC vs Nice'],
+    ['PSG vs Lyon', 'Paris FC vs Nice'],
+    ['Rangers vs Celtic', 'Queens Park Rangers vs Watford'],
+    ['Rangers vs Celtic', 'QPR vs Watford'],
+    ['Hearts vs Hibernian', 'Hearts of Oak vs Asante Kotoko'],
+    ['Barcelona vs Girona', 'Barcelona SC vs Emelec'],
+    ['FC Barcelona vs Girona', 'Barcelona SC vs Emelec'],
+    ['Liverpool vs Everton', 'Liverpool Montevideo vs Nacional'],
+    ['Newcastle United vs Wolves', 'Newcastle Jets vs Sydney FC'],
+    ['Sheffield United vs Leeds', 'Sheffield Wednesday vs Hull'],
+    ['Atletico Madrid vs Sevilla', 'Atletico Mineiro vs Flamengo'],
+    ['Racing Club vs Boca Juniors', 'Racing Santander vs Eibar'],
+    ['Bayern Munich vs Mainz', 'Bayern Munich II vs Unterhaching'],
+    ['Bayern Munich vs Mainz', 'Bayern Munich U19 vs Unterhaching U19'],
+    ['Manchester United vs Fulham', 'Manchester United Women vs Arsenal Women'],
+    ['Arsenal vs Fulham', 'Arsenal (W) vs Chelsea (W)'],
+    ['Chelsea vs Fulham', 'Chelsea U21 vs Leeds U21'],
+    ['Chelsea U21 vs Leeds U21', 'Chelsea U23 vs Wolves U23'],
+    ['Real Madrid vs Getafe', 'Real Madrid B vs Getafe B'],
+    ['Simba SC vs Azam', 'Simba Queens vs JKT Queens'],
+    ['Al Ittihad vs Al Nassr', 'Ittihad Alexandria vs Smouha'],
+    ['Al Hilal vs Al Fateh', 'Al Hilal Omdurman vs Al Merrikh'],
+    ['Nacional vs Penarol', 'Nacional Madeira vs Maritimo'],
+    ['Union Berlin vs Hoffenheim', 'Union Saint-Gilloise vs Anderlecht'],
+    ['Coastal Union vs KMC', 'Union Berlin vs Hoffenheim'],
+    ['Dynamo Kyiv vs Shakhtar', 'Dinamo Zagreb vs Hajduk'],
+    ['Everton vs Burnley', 'Everton de Vina vs Colo Colo'],
+    ['Arsenal vs Chelsea', 'Arsenal de Sarandi vs Tigre'],
+    ['Celtic vs Aberdeen', 'Bohemians vs Shamrock Rovers'],
+    ['Al Ahli vs Al Taawoun', 'Al Ahli Doha vs Al Sadd'],
+    ['Inter vs Juventus', 'Internacional vs Gremio'],
+  ];
+  it.each(caught)('"%s" then "%s": same team', (a, b) => {
+    expect(sharedTeam(b, a)).not.toBeNull();
+  });
+  it.each(allowed)('"%s" then "%s": different teams', (a, b) => {
+    expect(sharedTeam(b, a)).toBeNull();
+    expect(sharedTeam(a, b)).toBeNull();
+  });
+});
