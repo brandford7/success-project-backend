@@ -24,6 +24,26 @@ export class PublicUserDto {
   @ApiProperty({ nullable: true })
   phoneNumber!: string | null;
 
+  @ApiProperty({
+    nullable: true,
+    description:
+      'Email waiting for its verification link. Not usable to sign in until verified.',
+  })
+  pendingEmail!: string | null;
+
+  @ApiProperty({
+    nullable: true,
+    description:
+      'Phone added from the profile (E.164). Contact only: not used to sign in.',
+  })
+  contactPhone!: string | null;
+
+  @ApiProperty({
+    description:
+      'Whether contactPhone has been confirmed. Always false for now.',
+  })
+  contactPhoneVerified!: boolean;
+
   @ApiProperty({ type: [String], example: ['user'] })
   roles!: string[];
 
@@ -68,6 +88,10 @@ export class PublicUserDto {
     dto.id = user.id;
     dto.email = user.email;
     dto.phoneNumber = user.phoneNumber;
+    dto.pendingEmail = user.pendingEmail ?? null;
+    dto.contactPhone = user.contactPhone ?? null;
+    dto.contactPhoneVerified =
+      !!user.contactPhone && !!user.contactPhoneVerifiedAt;
     dto.roles = user.getRoleNames();
     dto.isVip = user.hasActiveVip();
     dto.vipExpiresAt = user.vipExpiresAt;
