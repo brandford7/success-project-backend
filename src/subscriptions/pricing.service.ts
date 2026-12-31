@@ -267,8 +267,6 @@ export class PricingService {
     if (!isCurrency(input.currency)) {
       throw new BadRequestException(`Unsupported currency: ${input.currency}`);
     }
-    const plan = await this.plans.findOne({ where: { id: input.planId } });
-    if (!plan) throw new NotFoundException('Plan not found');
     const currency = input.currency;
     let priceMinor: number | undefined;
     if (input.amount !== undefined) {
@@ -280,6 +278,8 @@ export class PricingService {
       }
       priceMinor = parsed;
     }
+    const plan = await this.plans.findOne({ where: { id: input.planId } });
+    if (!plan) throw new NotFoundException('Plan not found');
 
     const saved = await this.dataSource.transaction(async (m) => {
       const repo = m.getRepository(PlanPrice);
