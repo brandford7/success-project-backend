@@ -10,6 +10,7 @@ import { NotificationsController } from '../notifications/notifications.controll
 import { PicksController } from '../pick/pick.controller';
 import { LeaguesController } from '../league/league.controller';
 import { SubscriptionsController } from '../subscriptions/subscriptions.controller';
+import { RewardClaimsController } from '../promotions/booking.controller';
 
 const PREFIX = 'THROTTLER:LIMIT';
 const controllers: Type<unknown>[] = [
@@ -22,6 +23,7 @@ const controllers: Type<unknown>[] = [
   LeaguesController,
   SubscriptionsController,
   NotificationsController,
+  RewardClaimsController,
 ];
 
 function throttleNamesOf(target: object): string[] {

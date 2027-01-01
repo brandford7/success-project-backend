@@ -89,8 +89,10 @@ The raw affiliate URL is never sent to the browser.
 - Records a click (partner, placement, tip id, country, hashed visitor id; never the raw IP), adds one to the
   day's `clicks` and, if it is this visitor's first click on this partner today, one to `uniqueClicks`.
   It then answers **`302 Found`** with `Location: <affiliateUrl from the database>`. The target never comes
-  from the query string. `p` must be a valid placement (otherwise recorded as `unknown`); `t` must be a UUID
-  (otherwise ignored).
+  from the query string. `p` must be a valid placement or one of the click-only sources `booking` (a booking
+  code's "Open <bookmaker>" link) and `reward` (the registration links on `/bookmakers/reward`); anything else is
+  recorded as `unknown`. `t` must be a UUID (otherwise ignored). Stats rows show `booking` and `reward` like any
+  placement (they have clicks but no views).
 - **Always a 302, never JSON.** It goes to the absolute `<FRONTEND_URL>/bookmakers`, with no click counted, when:
   - the partner is unknown, inactive or out of its date window;
   - **licensing**: the partner has a `countries` list and the visitor's country is unknown or not on it
@@ -280,3 +282,41 @@ Body: `{ "listRowEnabled"?: boolean, "vipHidePlacements"?: Placement[] }`. Respo
   placement of that first click).
 - `ctr` = **uniqueClicks** / views (0 when views is 0), a fraction (multiply by 100 for a percentage).
 - `rows` ordered by uniqueClicks desc, then clicks desc, then views desc. `daily` has one entry per day with any data, ascending.
+
+## Booking codes and the sign-up reward
+
+### `GET /api/promotions/booking-codes?placement=<home|today|dashboard|tip|vip>&tipId=<uuid>`
+
+- Auth: public; a valid token lets the API apply the VIP rule. `Cache-Control: private, no-store`.
+- Returns `{ placement, slips: [{ key, label, isVip, totalOdds, validUntil, tips: [{ id, match, league, pick, odds,
+  kickoffTime }], codes: [{ id, code, partner: { id, name, slug, logoUrl, logoWidth, logoHeight, promoCode },
+  clickUrl }] }] }`. Codes for the same tips are one slip with one code per bookmaker.
+- Only codes whose `validUntil` is ahead, for partners that are active, in their date window and allowed in the
+  visitor's country (same rule as partners). A code whose tip is withdrawn or not yet published is left out.
+- **VIP codes are only ever returned to a member with live VIP** (`placement=vip`, or `tip` for a VIP tip);
+  `home`, `today` and `dashboard` return free codes only. `tip` needs `tipId` and returns codes containing it.
+- `clickUrl` is `/api/go/<slug>?p=booking[&t=<tipId>]`; never the affiliate URL.
+- `totalOdds` is the product of our posted odds, not a bookmaker's price.
+
+### `POST /api/promotions/reward-claims` (signed in) and `GET /api/promotions/reward-claims/me`
+
+- Body `{ partnerId, accountId (3-40 letters, digits, dashes; spaces ignored), note? (max 300) }`.
+  Throttle `default` 5/hour per IP. 409 when the member already received the reward (one per member), already has
+  a request waiting, or the account ID was already sent for that bookmaker (rejected claims do not count).
+- `me` lists the member's requests: `{ items: [{ id, partner: { id, name }, accountId, status, createdAt,
+  reviewedAt, reason }] }` (`reason` only when rejected).
+
+### Admin (JWT + role `admin`)
+
+- `GET /api/admin/promotions/booking-codes`: today's codes (live, and expired in the last 24 h), with tips.
+- `GET /api/admin/promotions/booking-codes/tips`: tips that can go in a slip (pending, kickoff in the next 48 h).
+- `POST /api/admin/promotions/booking-codes` `{ partnerId, code, label, tipIds[1..30], totalOdds?, validUntil?,
+  isVip? }`. `validUntil` defaults to the earliest kickoff and may not be after the last one. A slip with a VIP tip
+  must be `isVip`. 409 for the same live code twice.
+- `DELETE /api/admin/promotions/booking-codes/:id`.
+- `GET /api/admin/promotions/reward-claims?status=&page=`: 50 per page, plus the `pending` count.
+- `POST /api/admin/promotions/reward-claims/:id/approve`: adds 7 VIP days through the audited admin grant (the same
+  code as `POST /users/:id/grant-vip` / `extend-vip`; a live VIP period is extended from its end) and emails the
+  member. Answers the claim plus `vipEndsAt`.
+- `POST /api/admin/promotions/reward-claims/:id/reject` `{ reason (3-300) }`: the member is emailed the reason.
+- A partner with reward claims cannot be deleted (409); switch it off instead.

@@ -21,6 +21,7 @@ import { PromoDailyStat } from './entities/promo-daily-stat.entity';
 import { PromoSettings } from './entities/promo-settings.entity';
 import {
   DEFAULT_VIP_HIDE,
+  isClickPlacement,
   isPlacement,
   LOGO_MAX_BYTES,
   Placement,
@@ -222,7 +223,9 @@ export class PromotionsService {
       return null;
     }
 
-    const placement = isPlacement(ctx.placement) ? ctx.placement : 'unknown';
+    const placement = isClickPlacement(ctx.placement)
+      ? ctx.placement
+      : 'unknown';
     const tipId =
       typeof ctx.tipId === 'string' && UUID_RE.test(ctx.tipId)
         ? ctx.tipId
@@ -447,7 +450,19 @@ export class PromotionsService {
   }
 
   async remove(id: string): Promise<void> {
-    const res = await this.partners.delete({ id });
+    let res: { affected?: number | null };
+    try {
+      res = await this.partners.delete({ id });
+    } catch (err) {
+      // reward_claims keep their partner (FK RESTRICT): the review history
+      // must not disappear with the partner.
+      if ((err as { code?: string }).code === '23503') {
+        throw new ConflictException(
+          'This partner has sign-up reward claims. Switch it off instead of deleting it.',
+        );
+      }
+      throw err;
+    }
     if (!res.affected) throw new NotFoundException('Partner not found');
     await this.invalidate();
   }

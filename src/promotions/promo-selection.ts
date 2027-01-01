@@ -1,5 +1,9 @@
 import { createHash, createHmac } from 'crypto';
-import { PLACEMENT_RULES, Placement } from './promotions.constants';
+import {
+  ClickPlacement,
+  PLACEMENT_RULES,
+  Placement,
+} from './promotions.constants';
 
 /**
  * Cache-safe snapshot of a partner (plain JSON: dates as ISO strings, so it
@@ -119,7 +123,7 @@ export function logoUrlFor(p: {
 
 export function clickUrlFor(
   slug: string,
-  placement: Placement,
+  placement: ClickPlacement,
   tipId?: string | null,
 ): string {
   const q = new URLSearchParams({ p: placement });

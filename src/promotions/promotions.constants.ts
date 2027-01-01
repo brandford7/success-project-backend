@@ -13,6 +13,21 @@ export function isPlacement(v: unknown): v is Placement {
   return typeof v === 'string' && (PLACEMENTS as readonly string[]).includes(v);
 }
 
+/**
+ * Where a click on /go/:slug may come from: every partner placement, plus
+ * two click-only sources that are not partner placements (nothing is listed
+ * or counted as a view for them): a booking code's "Open <bookmaker>" link
+ * and the registration links on /bookmakers/reward.
+ */
+export const CLICK_PLACEMENTS = [...PLACEMENTS, 'booking', 'reward'] as const;
+export type ClickPlacement = (typeof CLICK_PLACEMENTS)[number];
+
+export function isClickPlacement(v: unknown): v is ClickPlacement {
+  return (
+    typeof v === 'string' && (CLICK_PLACEMENTS as readonly string[]).includes(v)
+  );
+}
+
 /** Max partners returned per placement, and how they are ordered. */
 export const PLACEMENT_RULES: Record<
   Placement,
@@ -51,4 +66,24 @@ export const PROMO_GO_THROTTLE = {
 export const PROMO_VIEWS_THROTTLE = {
   short: { limit: 10, ttl: 10_000 },
   default: { limit: 30, ttl: 60_000 },
+};
+
+/** Booking codes ("Load this slip"). */
+export const BOOKING_CODE_RE = /^[A-Za-z0-9-]{3,40}$/;
+export const BOOKING_MAX_TIPS = 30;
+/** Slips returned per public request (home, /tips/today, VIP page). */
+export const BOOKING_MAX_SLIPS = 5;
+/** Admin "today's codes": codes that expired less than this long ago still show. */
+export const BOOKING_ADMIN_LOOKBACK_MS = 24 * 3_600_000;
+/** Tips offered in the admin picker: pending, kicking off within this window. */
+export const BOOKING_PICKER_WINDOW_MS = 48 * 3_600_000;
+
+/** Sign-up reward. */
+export const REWARD_VIP_DAYS = 7;
+export const REWARD_ACCOUNT_ID_RE = /^[A-Za-z0-9-]{3,40}$/;
+export const REWARD_NOTE_MAX = 300;
+export const REWARD_REASON_MAX = 300;
+/** POST /promotions/reward-claims per visitor IP (a real user sends one or two). */
+export const REWARD_CLAIM_THROTTLE = {
+  default: { limit: 5, ttl: 3_600_000 },
 };

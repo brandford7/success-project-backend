@@ -18,6 +18,12 @@ import {
   PromotionsController,
 } from '../promotions/promotions.controller';
 import { AdminPromotionsController } from '../promotions/admin-promotions.controller';
+import {
+  AdminBookingCodesController,
+  AdminRewardClaimsController,
+  BookingCodesController,
+  RewardClaimsController,
+} from '../promotions/booking.controller';
 import { AdminTipsController } from '../admin-tips/admin-tips.controller';
 import { AdminPricingController } from '../subscriptions/admin-pricing.controller';
 import { TipstersController } from '../tipsters/tipsters.controller';
@@ -45,6 +51,10 @@ const controllers: Type<unknown>[] = [
   PromotionsController,
   GoController,
   AdminPromotionsController,
+  BookingCodesController,
+  RewardClaimsController,
+  AdminBookingCodesController,
+  AdminRewardClaimsController,
   AdminTipsController,
   AdminPricingController,
   TipstersController,
@@ -157,6 +167,39 @@ describe('route posture', () => {
     }
   });
 
+  it('booking codes and reward claims: admin routes need the admin role; members need to sign in to claim', () => {
+    const admin = all.filter(
+      (r) =>
+        r.id.startsWith('AdminBookingCodesController.') ||
+        r.id.startsWith('AdminRewardClaimsController.'),
+    );
+    expect(admin.map((r) => `${r.method} ${r.path}`).sort()).toEqual(
+      [
+        `${RequestMethod.GET} /`,
+        `${RequestMethod.GET} tips`,
+        `${RequestMethod.POST} /`,
+        `${RequestMethod.DELETE} :id`,
+        `${RequestMethod.GET} /`,
+        `${RequestMethod.POST} :id/approve`,
+        `${RequestMethod.POST} :id/reject`,
+      ].sort(),
+    );
+    for (const r of admin) {
+      expect(r.isPublic).toBe(false);
+      expect(r.roles).toContain('admin');
+    }
+    const claims = all.filter((r) => r.id.startsWith('RewardClaimsController.'));
+    expect(claims.map((r) => r.id).sort()).toEqual([
+      'RewardClaimsController.myClaims',
+      'RewardClaimsController.submit',
+    ]);
+    for (const r of claims) expect(r.isPublic).toBe(false);
+    const pub = all.filter((r) => r.id.startsWith('BookingCodesController.'));
+    expect(pub.map((r) => `${r.method} ${r.isPublic}`)).toEqual([
+      `${RequestMethod.GET} true`,
+    ]);
+  });
+
   it('every VIP pricing admin route requires the admin role and is not public', () => {
     const admin = all.filter((r) => r.id.startsWith('AdminPricingController.'));
     expect(admin.map((r) => `${r.method} ${r.path}`).sort()).toEqual(
@@ -211,6 +254,7 @@ describe('route posture', () => {
       .sort();
     expect(publicGets).toEqual(
       [
+        'BookingCodesController.list', // VIP codes only for VIP members (service + spec)
         'GamificationController.board',
         'GamificationController.catalogue',
         'HealthController.check',

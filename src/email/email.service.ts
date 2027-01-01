@@ -33,6 +33,16 @@ export function maskEmail(email: string): string {
   return `${safe(first)}***@${safe(domain)}`;
 }
 
+/** Text from users or admins placed into an email body. */
+export function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 @Injectable()
 export class EmailService {
   private readonly logger = new Logger(EmailService.name);
@@ -160,6 +170,41 @@ export class EmailService {
          <li>Detailed match analysis</li>
        </ul>
        ${this.button(`${this.configService.get('FRONTEND_URL')}/tips/vip`, 'View VIP tips', '#b45309')}`,
+    );
+    await this.sendEmail(to, subject, html);
+  }
+
+  /** Sign-up reward approved: the VIP days were added through the admin grant. */
+  async sendRewardApprovedEmail(
+    to: string,
+    partnerName: string,
+    days: number,
+    vipEndsAt: Date,
+  ): Promise<void> {
+    const subject = `Your ${days} free VIP days are active`;
+    const html = this.layout(
+      `${days} VIP days added`,
+      `<p>Thanks for joining ${escapeHtml(partnerName)} through ${BRAND_NAME}. We checked your account and added <strong>${days} days of VIP</strong> to your membership.</p>
+       <p>Your VIP access now runs until <strong>${vipEndsAt.toUTCString().replace(/:\d\d GMT$/, ' GMT')}</strong>.</p>
+       ${this.button(`${this.configService.get('FRONTEND_URL')}/tips/vip`, 'Open VIP tips', '#b45309')}
+       <p>Tips can lose. Bet only what you can afford.</p>`,
+    );
+    await this.sendEmail(to, subject, html);
+  }
+
+  /** Sign-up reward rejected, with the admin's reason. */
+  async sendRewardRejectedEmail(
+    to: string,
+    partnerName: string,
+    reason: string,
+  ): Promise<void> {
+    const subject = `About your ${BRAND_NAME} VIP reward request`;
+    const html = this.layout(
+      'We could not approve your reward',
+      `<p>We checked your ${escapeHtml(partnerName)} account ID and could not approve the 7 free VIP days.</p>
+       <p><strong>Reason:</strong> ${escapeHtml(reason)}</p>
+       <p>If you think this is a mistake, you can send a new request with the correct account ID.</p>
+       ${this.button(`${this.configService.get('FRONTEND_URL')}/bookmakers/reward`, 'Reward details')}`,
     );
     await this.sendEmail(to, subject, html);
   }
