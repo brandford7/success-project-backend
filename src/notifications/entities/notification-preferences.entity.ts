@@ -40,6 +40,10 @@ export class NotificationPreferences {
   @Column({ type: 'boolean', default: true })
   newVipTips!: boolean;
 
+  /** Automatic "new free tips are up" alerts (migration NewTipAlerts). */
+  @Column({ type: 'boolean', default: true })
+  newFreeTips!: boolean;
+
   @Column({ type: 'boolean', default: true })
   quietHoursEnabled!: boolean;
 
@@ -65,6 +69,7 @@ export const DEFAULT_PREFERENCES = {
   streakAtRisk: true,
   vipExpiry: true,
   newVipTips: true,
+  newFreeTips: true,
   quietHoursEnabled: true,
   quietHoursStart: 22,
   quietHoursEnd: 8,

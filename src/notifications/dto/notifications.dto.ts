@@ -82,6 +82,7 @@ export class UpdatePreferencesDto {
   @ApiPropertyOptional() @IsOptional() @IsBoolean() streakAtRisk?: boolean;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() vipExpiry?: boolean;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() newVipTips?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() newFreeTips?: boolean;
   @ApiPropertyOptional() @IsOptional() @IsBoolean() quietHoursEnabled?: boolean;
 
   @ApiPropertyOptional({ minimum: 0, maximum: 23 })
@@ -157,6 +158,7 @@ export class PreferencesDto {
   @ApiProperty() streakAtRisk!: boolean;
   @ApiProperty() vipExpiry!: boolean;
   @ApiProperty() newVipTips!: boolean;
+  @ApiProperty() newFreeTips!: boolean;
   @ApiProperty() quietHoursEnabled!: boolean;
   @ApiProperty({ example: 22 }) quietHoursStart!: number;
   @ApiProperty({ example: 8 }) quietHoursEnd!: number;

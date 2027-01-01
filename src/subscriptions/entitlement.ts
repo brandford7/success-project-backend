@@ -74,3 +74,19 @@ export function summarizeSubscription(
     inGrace: snapshot.status === 'past_due' && now < accessEndsAt,
   };
 }
+
+/**
+ * `hasVipAccess` as a SQL predicate for user alias `u` (bulk audiences such
+ * as push fan-outs, which cannot load a snapshot per user). Same rule: a live
+ * subscription (`active`, or `past_due` inside its grace window) whose access
+ * window has not ended. Admin grants, extensions and the sign-up reward all
+ * write a subscription row (SubscriptionsService.adminGrantDuration), so
+ * comped VIP is covered; the legacy `users.isVip` cache is deliberately NOT
+ * used (the auth path ignores it whenever a snapshot is loaded, i.e. always).
+ */
+export function vipAccessSql(u: string): string {
+  return `EXISTS (SELECT 1 FROM subscriptions va
+     WHERE va."userId" = ${u}.id
+       AND va.status IN ('active', 'past_due')
+       AND COALESCE(va."graceEndsAt", va."currentPeriodEnd") > now())`;
+}

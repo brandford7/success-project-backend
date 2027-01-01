@@ -6,6 +6,7 @@ import { NotificationPreferences } from './entities/notification-preferences.ent
 import { NotificationLog } from './entities/notification-log.entity';
 import { NotificationsService } from './notifications.service';
 import { NotificationTriggersService } from './notification-triggers.service';
+import { NotificationTipAlertsService } from './notification-tip-alerts.service';
 import { NotificationsController } from './notifications.controller';
 import { PushSenderService, WEB_PUSH_CLIENT } from './push-sender.service';
 import { PushCryptoService } from './push-crypto.service';
@@ -30,6 +31,7 @@ import { PushCryptoService } from './push-crypto.service';
     PushCryptoService,
     NotificationsService,
     NotificationTriggersService,
+    NotificationTipAlertsService,
   ],
   exports: [NotificationsService],
 })

@@ -639,6 +639,7 @@ describe('preferences', () => {
       streakAtRisk: true,
       vipExpiry: true,
       newVipTips: true,
+      newFreeTips: true,
       quietHoursEnabled: true,
       quietHoursStart: 22,
       quietHoursEnd: 8,

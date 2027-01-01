@@ -34,15 +34,29 @@ export interface Built {
  * COPY RULES (betting-adjacent product):
  *  - neutral and informational: no urgency/pressure ("last chance", "don't
  *    miss out"), no loss framing, no promises or implied guarantees of winning;
- *  - never include emails, odds, picks, analysis or match names (premium
- *    content must not transit third-party push services); the body only says
- *    that something happened, the deep link is a bare path;
+ *  - never include emails, odds, picks or analysis (premium content must
+ *    not transit third-party push services); the deep link is a bare path;
+ *  - match names only where they are already public to anyone: the "new
+ *    tips" alerts list fixtures, which the free feed and the public VIP
+ *    teaser (match, league, kickoff) already show. Never the pick;
  *  - nothing aimed at or phrased for minors; the product is 18+ and pushes
  *    are only ever sent to opted-in signed-in users;
  *  - the opt-in UI should carry the responsible-gambling note (see
  *    BACKEND_CHANGES.md, "Web push").
  */
 const now = () => Date.now();
+const MAX_LISTED = 3;
+
+/** "Port Vale vs Fleetwood" -> "Port Vale v Fleetwood", trimmed and capped. */
+export function fixtureName(match: string): string {
+  const s = String(match ?? '')
+    // eslint-disable-next-line no-control-regex -- stripping control characters is the point
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+vs?\.?\s+/i, ' v ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return s.length > 60 ? `${s.slice(0, 57).trimEnd()}...` : s;
+}
 
 export const copy = {
   kickoffReminder(tipId: string, predictionId: string): Built {
@@ -152,6 +166,47 @@ export const copy = {
         timestamp: now(),
       },
       options: { ttl: 2 * 3600, urgency: 'normal' },
+    };
+  },
+
+  /**
+   * Grouped "new tips are up" alert (automatic, NotificationTipAlertsService).
+   * Lists at most 3 fixtures, then "and N more". NEVER the pick or odds: the
+   * argument type only carries the fixture name.
+   */
+  newTips(
+    kind: 'free' | 'vip',
+    tips: ReadonlyArray<{ id: string; match: string }>,
+  ): Built {
+    const n = tips.length;
+    const label = kind === 'vip' ? 'VIP' : 'free';
+    const names = tips.slice(0, MAX_LISTED).map((t) => fixtureName(t.match));
+    const more = n - names.length;
+    const list =
+      names.length <= 1
+        ? (names[0] ?? '')
+        : more > 0
+          ? `${names.join(', ')} and ${more} more`
+          : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+    const head =
+      n === 1 ? `A new ${label} tip is up` : `${n} new ${label} tips are up`;
+    const body = list ? `${head}: ${list}.` : `${head}.`;
+    const url =
+      kind === 'vip' ? '/tips/vip' : n === 1 ? `/tips/${tips[0].id}` : '/tips';
+    return {
+      payload: {
+        v: 1,
+        type:
+          kind === 'vip'
+            ? NotificationType.NEW_VIP_TIPS
+            : NotificationType.NEW_FREE_TIPS,
+        title: n === 1 ? `New ${label} tip` : `New ${label} tips`,
+        body: body.slice(0, 280),
+        url,
+        tag: kind === 'vip' ? 'new-vip-tips' : 'new-free-tips',
+        timestamp: now(),
+      },
+      options: { ttl: 3 * 3600, urgency: 'normal' },
     };
   },
 

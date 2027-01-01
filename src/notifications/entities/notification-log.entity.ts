@@ -16,6 +16,7 @@ export enum NotificationType {
   VIP_EXPIRING = 'vip_expiring',
   VIP_EXPIRED = 'vip_expired',
   NEW_VIP_TIPS = 'new_vip_tips',
+  NEW_FREE_TIPS = 'new_free_tips',
   TEST = 'test',
 }
 

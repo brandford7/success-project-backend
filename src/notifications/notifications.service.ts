@@ -22,6 +22,7 @@ import { PushCryptoService } from './push-crypto.service';
 import { validatePushEndpoint } from './endpoint-policy';
 import { isQuietHours } from './quiet-hours';
 import { Built, copy } from './notification-copy';
+import { vipAccessSql } from '../subscriptions/entitlement';
 import {
   PreferencesDto,
   PushSubscriptionViewDto,
@@ -79,6 +80,7 @@ const PREF_FLAG: Partial<Record<NotificationType, keyof PreferencesDto>> = {
   [NotificationType.VIP_EXPIRING]: 'vipExpiry',
   [NotificationType.VIP_EXPIRED]: 'vipExpiry',
   [NotificationType.NEW_VIP_TIPS]: 'newVipTips',
+  [NotificationType.NEW_FREE_TIPS]: 'newFreeTips',
 };
 
 @Injectable()
@@ -620,18 +622,29 @@ export class NotificationsService {
   }
 }
 
+/**
+ * Who may be told about VIP tips: live VIP access by the real entitlement
+ * rule (paid or admin-granted, see vipAccessSql), plus admins (who can read
+ * VIP tips too, TipsService.canSeeVip). Shared with the automatic alerts.
+ */
+export const VIP_TIPS_AUDIENCE_SQL = `(${vipAccessSql('u')} OR ${isAdminSql('u')})`;
+
 const AUDIENCE_FROM = `
   FROM users u
   JOIN push_subscriptions s ON s."userId" = u.id AND s."revokedAt" IS NULL
   LEFT JOIN notification_preferences np ON np."userId" = u.id
-  JOIN subscriptions sub ON sub."userId" = u.id
-       AND sub.status IN ('active', 'past_due')
-       AND COALESCE(sub."graceEndsAt", sub."currentPeriodEnd") > now()
-  WHERE COALESCE(np."newVipTips", true)`;
+  WHERE COALESCE(np."newVipTips", true)
+    AND ${VIP_TIPS_AUDIENCE_SQL}`;
 const AUDIENCE_COUNT_SQL = `SELECT count(DISTINCT u.id)::int AS n ${AUDIENCE_FROM}`;
 const AUDIENCE_PAGE_SQL = `SELECT DISTINCT u.id ${AUDIENCE_FROM} AND u.id > $1 ORDER BY u.id LIMIT 500`;
 
 // --- helpers -----------------------------------------------------------------
+
+/** SQL predicate: user alias `u` has the admin role. */
+export function isAdminSql(u: string): string {
+  return `EXISTS (SELECT 1 FROM user_roles ar JOIN roles rr ON rr.id = ar.role_id
+     WHERE ar.user_id = ${u}.id AND rr.name = 'admin')`;
+}
 
 function toView(s: PushSubscription): PushSubscriptionViewDto {
   return {
@@ -651,6 +664,7 @@ function toPreferencesDto(row: NotificationPreferences | null): PreferencesDto {
     streakAtRisk: r.streakAtRisk,
     vipExpiry: r.vipExpiry,
     newVipTips: r.newVipTips,
+    newFreeTips: r.newFreeTips,
     quietHoursEnabled: r.quietHoursEnabled,
     quietHoursStart: r.quietHoursStart,
     quietHoursEnd: r.quietHoursEnd,
