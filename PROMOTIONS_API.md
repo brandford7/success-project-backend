@@ -301,7 +301,7 @@ Body: `{ "listRowEnabled"?: boolean, "vipHidePlacements"?: Placement[] }`. Respo
 ### `POST /api/promotions/reward-claims` (signed in) and `GET /api/promotions/reward-claims/me`
 
 - Body `{ partnerId, accountId (3-40 letters, digits, dashes; spaces ignored), note? (max 300) }`.
-  Throttle `default` 5/hour per IP. 409 when the member already received the reward (one per member), already has
+  Throttle `default` 20/hour per IP (carrier NAT). 409 when the member already received the reward (one per member), already has
   a request waiting, or the account ID was already sent for that bookmaker (rejected claims do not count).
 - `me` lists the member's requests: `{ items: [{ id, partner: { id, name }, accountId, status, createdAt,
   reviewedAt, reason }] }` (`reason` only when rejected).

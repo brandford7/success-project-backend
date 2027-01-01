@@ -83,7 +83,11 @@ export const REWARD_VIP_DAYS = 7;
 export const REWARD_ACCOUNT_ID_RE = /^[A-Za-z0-9-]{3,40}$/;
 export const REWARD_NOTE_MAX = 300;
 export const REWARD_REASON_MAX = 300;
-/** POST /promotions/reward-claims per visitor IP (a real user sends one or two). */
+/**
+ * POST /promotions/reward-claims per visitor IP. A member sends one or two, but
+ * mobile carriers put many members behind one IP (CGNAT), so the per-IP cap
+ * is loose; the service allows one open request per member anyway.
+ */
 export const REWARD_CLAIM_THROTTLE = {
-  default: { limit: 5, ttl: 3_600_000 },
+  default: { limit: 20, ttl: 3_600_000 },
 };

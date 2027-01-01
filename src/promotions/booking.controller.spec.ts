@@ -64,7 +64,7 @@ describe('RewardClaimsController', () => {
         'THROTTLER:LIMITdefault',
         RewardClaimsController.prototype.submit,
       ),
-    ).toBe(5);
+    ).toBe(20);
   });
 
   it('claims are always for the signed-in user', async () => {
