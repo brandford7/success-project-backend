@@ -162,6 +162,12 @@ describe('grouped copy', () => {
       expect(wire).not.toContain(leak);
   });
 
+  it('a single tip opens that tip, free or VIP; several open the list', () => {
+    const one = [{ id: 'x1', match: 'Inverness CT vs Dunfermline' }];
+    expect(copy.newTips('vip', one).payload.url).toBe('/tips/x1');
+    expect(copy.newTips('free', one).payload.url).toBe('/tips/x1');
+  });
+
   it('honest copy: no guarantees or pressure words, and fits the service-worker limits', () => {
     const all = [
       copy.newTips('free', t(1)),

@@ -191,8 +191,9 @@ export const copy = {
     const head =
       n === 1 ? `A new ${label} tip is up` : `${n} new ${label} tips are up`;
     const body = list ? `${head}: ${list}.` : `${head}.`;
+    // one tip opens that tip (a locked VIP tip shows its paywall there); several open the list
     const url =
-      kind === 'vip' ? '/tips/vip' : n === 1 ? `/tips/${tips[0].id}` : '/tips';
+      n === 1 ? `/tips/${tips[0].id}` : kind === 'vip' ? '/tips/vip' : '/tips';
     return {
       payload: {
         v: 1,
