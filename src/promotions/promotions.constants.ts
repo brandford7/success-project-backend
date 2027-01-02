@@ -71,8 +71,9 @@ export const PROMO_VIEWS_THROTTLE = {
 /** Booking codes ("Load this slip"). */
 export const BOOKING_CODE_RE = /^[A-Za-z0-9-]{3,40}$/;
 export const BOOKING_MAX_TIPS = 30;
-/** Slips returned per public request (home, /tips/today, VIP page). */
-export const BOOKING_MAX_SLIPS = 5;
+/** Slips returned per public request (home, /tips/today, VIP page). Slips hold 3 to 5 tips and a bookmaker that
+ * lacks a game makes its own slip, so a full day needs room for many. */
+export const BOOKING_MAX_SLIPS = 30;
 /** Admin "today's codes": codes that expired less than this long ago still show. */
 export const BOOKING_ADMIN_LOOKBACK_MS = 24 * 3_600_000;
 /** Tips offered in the admin picker: pending, kicking off within this window. */
